@@ -4,10 +4,14 @@
  * Target Board: Waveshare ESP32-S3-RLCD-4.2 (16MB Flash, 8MB OPI PSRAM)
  * Display: 4.2" RLCD 400x300 (ST7305 Controller - 180° Flipped)
  * 
+ * AI ENGINEERING CREDIT:
+ * Coded, engineered, and documented by Google DeepMind Antigravity & Gemini
+ * Project Lead & Testing: Mete Gökhan (@metegokhan)
+ * 
  * FEATURES & CONTROLS (180° ROTATED HARDWARE):
  * - POSITIVE THEME: Sharp black text & retro graphics on white reflective LCD background.
- * - REPEAT MODES: Single Track (ONE), All Tracks (ALL), Repeat Off (OFF)
- * - 180° ROTATED DISPLAY & BUTTONS:
+ * - REPEAT MODES: Single Track (ONE), All Tracks Loop (ALL), Repeat Off (OFF)
+ * - 180° ROTATED DISPLAY & MULTI-GESTURE BUTTONS:
  *     Left Physical Button (GPIO 18 / KEY):
  *       • Single Click   : Önceki Şarkı (Prev Track) ⬅️
  *       • Double Click   : Ses Kıs (-10% Volume Down) 🔉
@@ -162,7 +166,7 @@ void setup() {
 
     Serial.println("\n=========================================");
     Serial.println("  Waveshare ESP32-S3-RLCD-4.2 MP3 Player ");
-    Serial.println("   180° FLIPPED LANDSCAPE POSITIVE THEME ");
+    Serial.println("   Coded by Antigravity & Gemini         ");
     Serial.println("=========================================");
 
     // Initialize Modules
