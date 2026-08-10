@@ -15,12 +15,19 @@ enum PlaybackState {
     STATE_PAUSED
 };
 
+enum RepeatMode {
+    REPEAT_ALL = 0, // Bütün şarkılar tekrar (1..N -> 1)
+    REPEAT_ONE,     // Tek şarkı tekrar
+    REPEAT_OFF      // Tekrar kapalı
+};
+
 class AudioPlayer {
 private:
     char trackList[MAX_TRACKS][MAX_FILENAME_LEN];
     uint16_t totalTracks;
     int16_t currentTrackIdx;
     volatile PlaybackState state;
+    RepeatMode repeatMode;
 
     volatile uint32_t trackDurationSec;
     volatile uint32_t currentPositionSec;
@@ -43,6 +50,11 @@ public:
     void nextTrack();
     void prevTrack();
     void togglePlayPause();
+
+    // Repeat Mode Controls
+    void toggleRepeatMode();
+    RepeatMode getRepeatMode() const { return repeatMode; }
+    const char* getRepeatModeStr() const;
 
     // Volume Controls
     void setVolume(uint8_t vol);

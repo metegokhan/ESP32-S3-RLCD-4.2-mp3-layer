@@ -6,15 +6,18 @@
  * 
  * FEATURES & CONTROLS (180° ROTATED HARDWARE):
  * - POSITIVE THEME: Sharp black text & retro graphics on white reflective LCD background.
+ * - REPEAT MODES: Single Track (ONE), All Tracks (ALL), Repeat Off (OFF)
  * - 180° ROTATED DISPLAY & BUTTONS:
  *     Left Physical Button (GPIO 18 / KEY):
  *       • Single Click   : Önceki Şarkı (Prev Track) ⬅️
  *       • Double Click   : Ses Kıs (-10% Volume Down) 🔉
+ *       • Triple Click   : Tekrar Modu Değiştir (ALL / ONE / OFF) 🔁
  *       • Long Press     : Oynat / Duraklat (Play / Pause Toggle) ⏯️
  * 
  *     Right Physical Button (GPIO 0 / BOOT):
  *       • Single Click   : Sonraki Şarkı (Next Track) ➡️
  *       • Double Click   : Ses Aç (+10% Volume Up) 🔊
+ *       • Triple Click   : Tekrar Modu Değiştir (ALL / ONE / OFF) 🔁
  *       • Long Press     : Oynat / Duraklat (Play / Pause Toggle) ⏯️
  */
 
@@ -64,19 +67,24 @@ void drawLandscapeUI() {
     }
 
     // Dynamic Equalizer Icon
-    drawEqualizerBarsLandscape(100, 4, Player.isPlaying());
+    drawEqualizerBarsLandscape(90, 4, Player.isPlaying());
+
+    // Repeat Mode Badge (RPT: ALL / ONE / OFF)
+    char rptStr[16];
+    snprintf(rptStr, sizeof(rptStr), "RPT:%s", Player.getRepeatModeStr());
+    Screen.drawString(185, 6, rptStr, COLOR_BG, 1);
 
     // Volume Badge (VOL: 85%)
     char volStr[16];
-    snprintf(volStr, sizeof(volStr), "VOL: %d%%", Player.getVolume());
-    Screen.drawString(220, 6, volStr, COLOR_BG, 1);
+    snprintf(volStr, sizeof(volStr), "VOL:%d%%", Player.getVolume());
+    Screen.drawString(255, 6, volStr, COLOR_BG, 1);
 
     // Track Counter (e.g. TRK 01/25)
     char trkStr[16];
-    snprintf(trkStr, sizeof(trkStr), "TRK %02d/%02d", 
+    snprintf(trkStr, sizeof(trkStr), "%02d/%02d", 
              Player.getCurrentTrackIndex() + 1, 
              Player.getTotalTracks());
-    Screen.drawString(305, 6, trkStr, COLOR_BG, 1);
+    Screen.drawString(340, 6, trkStr, COLOR_BG, 1);
 
     // Header dividing line
     Screen.drawLine(0, 24, 400, 24, COLOR_FG);
@@ -168,8 +176,8 @@ void setup() {
 
 void loop() {
     // 180° ROTATED PHYSICAL BUTTON MAPPING:
-    // Left physical button (GPIO 18 / KEY) -> Prev Track (Önceki), Vol Down
-    // Right physical button (GPIO 0 / BOOT) -> Next Track (Sonraki), Vol Up
+    // Left physical button (GPIO 18 / KEY): 1x=Prev, 2x=Vol-, 3x=Repeat, Long=Pause
+    // Right physical button (GPIO 0 / BOOT): 1x=Next, 2x=Vol+, 3x=Repeat, Long=Pause
     ButtonEvent event = Buttons.checkEvents();
     switch (event) {
         // Left Physical Button (KEY / GPIO 18)
@@ -183,6 +191,11 @@ void loop() {
             Player.volumeDown();
             break;
 
+        case BTN_NEXT_TRIPLE_CLICK:
+            Serial.println("[BTN] Left Button Triple Click -> Toggle Repeat Mode");
+            Player.toggleRepeatMode();
+            break;
+
         // Right Physical Button (BOOT / GPIO 0)
         case BTN_PREV_CLICK:
             Serial.println("[BTN] Right Button Single Click -> Next Track");
@@ -194,9 +207,14 @@ void loop() {
             Player.volumeUp();
             break;
 
+        case BTN_PREV_TRIPLE_CLICK:
+            Serial.println("[BTN] Right Button Triple Click -> Toggle Repeat Mode");
+            Player.toggleRepeatMode();
+            break;
+
         // Long Press on Either Button -> Play / Pause Toggle
         case BTN_PAUSE_CLICK:
-            Serial.println("[BTN] Play/Pause Triggered (Long Press / Middle Pin)");
+            Serial.println("[BTN] Play/Pause Triggered (Long Press)");
             Player.togglePlayPause();
             break;
 

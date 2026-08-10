@@ -7,10 +7,12 @@ enum ButtonEvent {
     BTN_NONE = 0,
     BTN_PREV_CLICK,
     BTN_PREV_DOUBLE_CLICK,
+    BTN_PREV_TRIPLE_CLICK,
     BTN_PREV_LONG_PRESS,
     BTN_PAUSE_CLICK,
     BTN_NEXT_CLICK,
     BTN_NEXT_DOUBLE_CLICK,
+    BTN_NEXT_TRIPLE_CLICK,
     BTN_NEXT_LONG_PRESS
 };
 
@@ -33,7 +35,7 @@ public:
     ButtonManager();
     void begin();
     
-    // Non-blocking update method returns single, double, or long press events
+    // Non-blocking update method returns single, double, triple or long press events
     ButtonEvent checkEvents();
 };
 

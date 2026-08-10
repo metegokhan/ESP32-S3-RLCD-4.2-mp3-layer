@@ -21,18 +21,6 @@ static uint32_t            detectedBitrateKbps = 128;
 // FreeRTOS Task Handle
 static TaskHandle_t audioTaskHandle = NULL;
 
-// Gentle Sine Synth Fallback
-static int16_t sineLUT[256];
-static bool lutInited = false;
-
-static void initSineLUT() {
-    if (lutInited) return;
-    for (int i = 0; i < 256; i++) {
-        sineLUT[i] = (int16_t)(sin(i * 2.0 * M_PI / 256.0) * 8000.0);
-    }
-    lutInited = true;
-}
-
 // Write single ES8311 register over I2C
 static void writeES8311Reg(uint8_t reg, uint8_t val) {
     Wire.beginTransmission(ES8311_I2C_ADDR);
@@ -54,12 +42,12 @@ AudioPlayer::AudioPlayer() {
     totalTracks = 0;
     currentTrackIdx = -1;
     state = STATE_STOPPED;
+    repeatMode = REPEAT_ALL;
     trackDurationSec = 210;
     currentPositionSec = 0;
     lastProgressUpdate = 0;
     isSdAvailable = false;
     volumePercent = DEFAULT_VOLUME;
-    initSineLUT();
 }
 
 void AudioPlayer::initES8311Codec() {
@@ -155,6 +143,22 @@ void AudioPlayer::volumeDown() {
     else setVolume(0);
 }
 
+void AudioPlayer::toggleRepeatMode() {
+    if (repeatMode == REPEAT_ALL) repeatMode = REPEAT_ONE;
+    else if (repeatMode == REPEAT_ONE) repeatMode = REPEAT_OFF;
+    else repeatMode = REPEAT_ALL;
+
+    Serial.printf("[PLAYER] Repeat Mode Changed -> %s\n", getRepeatModeStr());
+}
+
+const char* AudioPlayer::getRepeatModeStr() const {
+    switch (repeatMode) {
+        case REPEAT_ONE: return "ONE";
+        case REPEAT_OFF: return "OFF";
+        default:         return "ALL";
+    }
+}
+
 void AudioPlayer::scanSDCard() {
     totalTracks = 0;
     isSdAvailable = false;
@@ -164,10 +168,6 @@ void AudioPlayer::scanSDCard() {
 
     if (!SD_MMC.begin("/sdcard", true)) { // 1-bit mode
         Serial.println("[SD] SDMMC Mount Failed or Card not inserted.");
-        strncpy(trackList[0], "01. Demo Melody 1.mp3", MAX_FILENAME_LEN - 1);
-        strncpy(trackList[1], "02. Demo Melody 2.mp3", MAX_FILENAME_LEN - 1);
-        strncpy(trackList[2], "03. Demo Melody 3.mp3", MAX_FILENAME_LEN - 1);
-        totalTracks = 3;
         return;
     }
 
@@ -333,7 +333,7 @@ void AudioPlayer::processAudioTask() {
                 mp3BufPos += mp3FrameInfo.frame_bytes;
 
                 if (samples > 0) {
-                    // DYNAMIC SAMPLE RATE & EXACT DURATION FIX:
+                    // DYNAMIC SAMPLE RATE FIX: Match I2S clock to exact MP3 sample rate!
                     if (mp3FrameInfo.hz > 0 && (uint32_t)mp3FrameInfo.hz != currentSampleRate) {
                         currentSampleRate = mp3FrameInfo.hz;
                         i2s_set_sample_rates(I2S_NUM_0, currentSampleRate);
@@ -356,42 +356,26 @@ void AudioPlayer::processAudioTask() {
                 mp3BufPos++;
             }
         }
-
-        // Check file end
-        if (!currentMp3File.available() && (mp3BufLen - mp3BufPos <= 0)) {
-            Serial.println("[PLAYER] MP3 File completed. Playing next track...");
-            currentMp3File.close();
-            nextTrack();
-            return;
-        }
     } else {
-        // Fallback smooth synth note
-        static int16_t audioBuf[128];
-        static uint32_t phaseAcc = 0;
-        static uint32_t lastNoteChange = 0;
-        
-        static const float melodyFreqs[8] = {523.25f, 392.00f, 440.00f, 329.63f, 349.23f, 261.63f, 349.23f, 392.00f};
-        static uint8_t noteIdx = 0;
-
-        if (millis() - lastNoteChange > 400) {
-            lastNoteChange = millis();
-            noteIdx = (noteIdx + 1) % 8;
+        // MP3 File completed or unreadable -> AUTOMATIC NEXT TRACK HANDLER
+        Serial.println("[PLAYER] Track finished. Handling automatic next track...");
+        if (currentMp3File) {
+            currentMp3File.close();
         }
 
-        float freq = melodyFreqs[noteIdx];
-        uint32_t phaseStep = (uint32_t)((freq * 256.0f * 65536.0f) / 44100.0f);
-
-        for (int i = 0; i < 128; i += 2) {
-            uint8_t lutIdx = (phaseAcc >> 16) & 0xFF;
-            int16_t sample = sineLUT[lutIdx];
-            phaseAcc += phaseStep;
-
-            audioBuf[i]     = sample;
-            audioBuf[i + 1] = sample;
+        if (repeatMode == REPEAT_ONE) {
+            playTrack(currentTrackIdx);
+        } else if (repeatMode == REPEAT_ALL) {
+            nextTrack();
+        } else { // REPEAT_OFF
+            if (currentTrackIdx < totalTracks - 1) {
+                nextTrack();
+            } else {
+                state = STATE_STOPPED;
+                Serial.println("[PLAYER] Playlist finished (Repeat OFF). Stopped.");
+            }
         }
-
-        size_t bytesWritten = 0;
-        i2s_write(I2S_NUM_0, audioBuf, sizeof(audioBuf), &bytesWritten, 10);
+        return;
     }
 }
 

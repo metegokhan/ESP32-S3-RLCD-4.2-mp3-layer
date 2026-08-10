@@ -2,7 +2,8 @@
 
 ButtonManager Buttons;
 
-#define LONG_PRESS_MS  450
+#define LONG_PRESS_MS       450
+#define MULTI_CLICK_WINDOW  320
 
 ButtonManager::ButtonManager() {
     btnPrev  = {PIN_BTN_PREV,  HIGH, HIGH, 0, 0, 0};
@@ -20,7 +21,7 @@ ButtonEvent ButtonManager::checkEvents() {
     unsigned long now = millis();
 
     // -------------------------------------------------------------------------
-    // 1. BOOT BUTTON (GPIO 0): Single=Prev, Double=Vol Down, Long Press=Play/Pause
+    // 1. BOOT BUTTON (GPIO 0): Single=Next/Prev, Double=Vol Up/Down, Long=Play/Pause
     // -------------------------------------------------------------------------
     static unsigned long prevPressStart = 0;
     static unsigned long lastPrevReleaseTime = 0;
@@ -41,38 +42,33 @@ ButtonEvent ButtonManager::checkEvents() {
                 lastPrevReleaseTime = now;
             } else { // Released (HIGH)
                 if (prevLongHandled) {
-                    prevPressCount = 0; // Reset after long press release
+                    prevPressCount = 0;
                 }
             }
         }
     }
     btnPrev.lastState = prevReading;
 
-    // Reset long-handled flag once button is fully released
     if (btnPrev.debouncedState == HIGH) {
         prevLongHandled = false;
     }
 
-    // Trigger Long Press ONCE while held down, then lock out until button release!
     if (btnPrev.debouncedState == LOW && !prevLongHandled && (now - prevPressStart >= LONG_PRESS_MS)) {
         prevLongHandled = true;
         prevPressCount = 0;
-        return BTN_PAUSE_CLICK; // Trigger Play/Pause ONCE
+        return BTN_PAUSE_CLICK;
     }
 
-    // Process Single & Double Clicks only if long press was NOT triggered
-    if (prevPressCount > 0 && !prevLongHandled && btnPrev.debouncedState == HIGH && (now - lastPrevReleaseTime > DOUBLE_CLICK_MS)) {
-        if (prevPressCount >= 2) {
-            prevPressCount = 0;
-            return BTN_PREV_DOUBLE_CLICK;
-        } else {
-            prevPressCount = 0;
-            return BTN_PREV_CLICK;
-        }
+    if (prevPressCount > 0 && !prevLongHandled && btnPrev.debouncedState == HIGH && (now - lastPrevReleaseTime > MULTI_CLICK_WINDOW)) {
+        uint8_t count = prevPressCount;
+        prevPressCount = 0;
+        if (count >= 3) return BTN_PREV_TRIPLE_CLICK;
+        if (count == 2) return BTN_PREV_DOUBLE_CLICK;
+        return BTN_PREV_CLICK;
     }
 
     // -------------------------------------------------------------------------
-    // 2. KEY BUTTON (GPIO 18): Single=Next, Double=Vol Up, Long Press=Play/Pause
+    // 2. KEY BUTTON (GPIO 18): 1x=Click, 2x=Vol, 3x=Repeat Mode, Long=Play/Pause
     // -------------------------------------------------------------------------
     static unsigned long nextPressStart = 0;
     static unsigned long lastNextReleaseTime = 0;
@@ -93,34 +89,29 @@ ButtonEvent ButtonManager::checkEvents() {
                 lastNextReleaseTime = now;
             } else { // Released (HIGH)
                 if (nextLongHandled) {
-                    nextPressCount = 0; // Reset after long press release
+                    nextPressCount = 0;
                 }
             }
         }
     }
     btnNext.lastState = nextReading;
 
-    // Reset long-handled flag once button is fully released
     if (btnNext.debouncedState == HIGH) {
         nextLongHandled = false;
     }
 
-    // Trigger Long Press ONCE while held down, then lock out until button release!
     if (btnNext.debouncedState == LOW && !nextLongHandled && (now - nextPressStart >= LONG_PRESS_MS)) {
         nextLongHandled = true;
         nextPressCount = 0;
-        return BTN_PAUSE_CLICK; // Trigger Play/Pause ONCE
+        return BTN_PAUSE_CLICK;
     }
 
-    // Process Single & Double Clicks only if long press was NOT triggered
-    if (nextPressCount > 0 && !nextLongHandled && btnNext.debouncedState == HIGH && (now - lastNextReleaseTime > DOUBLE_CLICK_MS)) {
-        if (nextPressCount >= 2) {
-            nextPressCount = 0;
-            return BTN_NEXT_DOUBLE_CLICK;
-        } else {
-            nextPressCount = 0;
-            return BTN_NEXT_CLICK;
-        }
+    if (nextPressCount > 0 && !nextLongHandled && btnNext.debouncedState == HIGH && (now - lastNextReleaseTime > MULTI_CLICK_WINDOW)) {
+        uint8_t count = nextPressCount;
+        nextPressCount = 0;
+        if (count >= 3) return BTN_NEXT_TRIPLE_CLICK;
+        if (count == 2) return BTN_NEXT_DOUBLE_CLICK;
+        return BTN_NEXT_CLICK;
     }
 
     return BTN_NONE;
