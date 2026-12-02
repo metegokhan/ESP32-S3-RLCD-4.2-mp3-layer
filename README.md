@@ -20,7 +20,8 @@ A fast, feature-rich MP3 player for the **Waveshare ESP32-S3-RLCD-4.2** board (4
 
 ## 🌟 Key Features
 
-### ⚡ Fast Boot & Instant Playback
+### ⚡ Fast Boot, Zero-Tearing Display & Instant Playback
+- **Hardware TE (GPIO 6) V-Sync + Single-Burst SPI Flush:** Packs the full 400x300 framebuffer before V-Blank, syncs to the ST7305 `TE` pin rising edge via an `IRAM_ATTR` interrupt, and flushes all 15 KB in a single ~5 ms SPI burst for tear-free 25 FPS animations.
 - **POSIX High-Speed SDMMC Scanning:** Mounts SDMMC at up to 40 MHz (1-bit mode) and scans directories via `opendir()` / `readdir()` without opening individual files — discovering 100+ MP3s in ~20 ms.
 - **16 KB Burst Buffer & Instant MP3 Sync Skip:** Powered by `minimp3` on a dedicated Core 1 FreeRTOS task (`16 KB` stack). Automatically skips stacked ID3v2 headers, embedded album art, and padding bytes at full speed for snappy track transitions.
 - **Dynamic Pitch & Speed Correction:** Automatically matches I2S clock sample rates (`44.1 kHz`, `48 kHz`, `32 kHz`, `22.05 kHz`, etc.) per track.
