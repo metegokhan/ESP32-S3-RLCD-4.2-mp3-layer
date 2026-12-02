@@ -11,9 +11,11 @@ private:
   int _dc;
   int _cs;
   int _rst;
+  int _te;
   SPIClass *_spi = nullptr;
   U8G2 u8g2_wrapper;
   uint8_t *_my_buf = nullptr;
+  uint8_t *_tx_buf = nullptr;
 
   void _cmd(uint8_t cmd);
   void _data(const uint8_t *data, size_t len);
@@ -23,12 +25,16 @@ private:
   static uint8_t u8x8_byte_custom(u8x8_t *u8x8, uint8_t msg, uint8_t arg_int, void *arg_ptr);
 
 public:
-  ST7305_U8g2(int sck = 11, int mosi = 12, int dc = 5, int cs = 40, int rst = 41);
+  ST7305_U8g2(int sck = 11, int mosi = 12, int dc = 5, int cs = 40, int rst = 41, int te = 6);
   ~ST7305_U8g2();
 
   void begin(uint8_t tile_buf_height = 0, const u8g2_cb_t *rotation = U8G2_R0);
   void reset();
   void fullInit();
+
+  // Pack full framebuffer before V-Blank, wait for TE rising edge (V-Sync), and flush in a single 15KB SPI burst
+  void flushVSync(uint32_t timeoutMs = 25);
+  uint32_t getTePulseCount() const;
 
   U8G2 *getU8g2()
   {

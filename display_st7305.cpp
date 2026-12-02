@@ -2,12 +2,12 @@
 
 ST7305Display Screen;
 
-ST7305Display::ST7305Display() : lcdDriver(PIN_LCD_SCLK, PIN_LCD_MOSI, PIN_LCD_DC, PIN_LCD_CS, PIN_LCD_RST) {
+ST7305Display::ST7305Display() : lcdDriver(PIN_LCD_SCLK, PIN_LCD_MOSI, PIN_LCD_DC, PIN_LCD_CS, PIN_LCD_RST, PIN_LCD_TE) {
     u8g2 = nullptr;
 }
 
 void ST7305Display::begin() {
-    Serial.println("[LCD] Initializing ST7305 U8g2 Driver (180-Degree Flipped Landscape)...");
+    Serial.println("[LCD] Initializing ST7305 U8g2 Driver (180-Degree Flipped Landscape + TE V-Sync)...");
 #if BROKEN_SCREEN_MODE == 1
     lcdDriver.begin(0, U8G2_R2); // 180-degree flipped Portrait Mode
 #else
@@ -21,7 +21,8 @@ void ST7305Display::begin() {
     }
     clear(COLOR_BG);
     display();
-    Serial.println("[LCD] ST7305 U8g2 Ready!");
+    Serial.printf("[LCD] ST7305 Ready! (TE Pin GPIO %d pulses: %lu)\n",
+                  PIN_LCD_TE, (unsigned long)lcdDriver.getTePulseCount());
 }
 
 void ST7305Display::clear(uint8_t color) {
@@ -35,7 +36,7 @@ void ST7305Display::clear(uint8_t color) {
 
 void ST7305Display::display() {
     if (!u8g2) return;
-    u8g2->sendBuffer();
+    lcdDriver.flushVSync(25);
 }
 
 void ST7305Display::drawPixel(int16_t x, int16_t y, uint8_t color) {

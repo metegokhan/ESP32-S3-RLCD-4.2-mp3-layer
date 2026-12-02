@@ -6,6 +6,12 @@
 #define ST7305_BUFFER_ROW_BYTES (ST7305_TILE_WIDTH * 8)
 
 static ST7305_U8g2 *g_lcd_instance = nullptr;
+static volatile uint32_t g_te_pulse_count = 0;
+
+static void IRAM_ATTR st7305_te_isr()
+{
+  g_te_pulse_count++;
+}
 
 static u8x8_display_info_t st7305_display_info = {
   /* chip_enable_level = */ 0,
@@ -29,8 +35,8 @@ static u8x8_display_info_t st7305_display_info = {
   /* pixel_height = */ 400
 };
 
-ST7305_U8g2::ST7305_U8g2(int sck, int mosi, int dc, int cs, int rst)
-  : _sck(sck), _mosi(mosi), _dc(dc), _cs(cs), _rst(rst)
+ST7305_U8g2::ST7305_U8g2(int sck, int mosi, int dc, int cs, int rst, int te)
+  : _sck(sck), _mosi(mosi), _dc(dc), _cs(cs), _rst(rst), _te(te)
 {
   _spi = new SPIClass(HSPI);
   g_lcd_instance = this;
@@ -38,12 +44,18 @@ ST7305_U8g2::ST7305_U8g2(int sck, int mosi, int dc, int cs, int rst)
 
 ST7305_U8g2::~ST7305_U8g2()
 {
+  if (_te >= 0) {
+    detachInterrupt(digitalPinToInterrupt(_te));
+  }
   if (_spi) {
     _spi->end();
     delete _spi;
   }
   if (_my_buf) {
     free(_my_buf);
+  }
+  if (_tx_buf) {
+    free(_tx_buf);
   }
   if (g_lcd_instance == this) {
     g_lcd_instance = nullptr;
@@ -194,6 +206,12 @@ void ST7305_U8g2::begin(uint8_t tile_buf_height, const u8g2_cb_t *rotation)
   digitalWrite(_dc, HIGH);
   digitalWrite(_rst, HIGH);
 
+  if (_te >= 0) {
+    pinMode(_te, INPUT);
+    g_te_pulse_count = 0;
+    attachInterrupt(digitalPinToInterrupt(_te), st7305_te_isr, RISING);
+  }
+
   _spi->begin(_sck, -1, _mosi, -1);
   _spi->beginTransaction(SPISettings(SPI_CLK, MSBFIRST, SPI_MODE0));
 
@@ -212,9 +230,70 @@ void ST7305_U8g2::begin(uint8_t tile_buf_height, const u8g2_cb_t *rotation)
   }
   memset(_my_buf, 0, buf_sz);
 
+  _tx_buf = (uint8_t *)malloc(15000);
+  if (_tx_buf) {
+    memset(_tx_buf, 0, 15000);
+  }
+
   u8g2_SetupBuffer(u, _my_buf, tbh, u8g2_ll_hvline_vertical_top_lsb, rotation);
   u8g2_InitDisplay(u);
   u8g2_SetPowerSave(u, 0);
+}
+
+uint32_t ST7305_U8g2::getTePulseCount() const
+{
+  return g_te_pulse_count;
+}
+
+void ST7305_U8g2::flushVSync(uint32_t timeoutMs)
+{
+  if (!_my_buf) return;
+
+  // Fallback to standard U8g2 tile flush if staging buffer wasn't allocated
+  if (!_tx_buf) {
+    u8g2_wrapper.sendBuffer();
+    return;
+  }
+
+  static const uint8_t st_lut[4][4] = {
+    {0x00, 0x80, 0x40, 0xC0},
+    {0x00, 0x20, 0x10, 0x30},
+    {0x00, 0x08, 0x04, 0x0C},
+    {0x00, 0x02, 0x01, 0x03},
+  };
+
+  // 1. Pack entire 400x300 framebuffer BEFORE waiting for TE (zero CPU overhead during V-Blank!)
+  uint8_t *dst = _tx_buf;
+  for (int y_pos = 0; y_pos < ST7305_TILE_HEIGHT; y_pos++) {
+    const uint8_t *row_base = _my_buf + (y_pos * ST7305_BUFFER_ROW_BYTES);
+    for (int sr = 0; sr < 4; sr++) {
+      const int shift = sr * 2;
+      for (int col = 0; col < 300; col += 4) {
+        *dst++ = st_lut[0][(row_base[col]     >> shift) & 3]
+               | st_lut[1][(row_base[col + 1] >> shift) & 3]
+               | st_lut[2][(row_base[col + 2] >> shift) & 3]
+               | st_lut[3][(row_base[col + 3] >> shift) & 3];
+      }
+    }
+  }
+
+  // 2. Wait for next TE rising edge (V-Blank start) with safe timeout so it never hangs
+  if (_te >= 0 && timeoutMs > 0) {
+    uint32_t startTe = g_te_pulse_count;
+    uint32_t startUs = micros();
+    uint32_t timeoutUs = timeoutMs * 1000UL;
+    while (g_te_pulse_count == startTe) {
+      if ((micros() - startUs) >= timeoutUs) break;
+      delayMicroseconds(50);
+    }
+  }
+
+  // 3. Single contiguous 15,000-byte SPI burst (~5ms @ 24MHz) inside V-Blank!
+  const uint8_t col_bounds[] = {0x12, 0x2A};
+  const uint8_t row_bounds[] = {0x00, 0xC7};
+  _cmd_data(0x2A, col_bounds, sizeof(col_bounds));
+  _cmd_data(0x2B, row_bounds, sizeof(row_bounds));
+  _cmd_data(0x2C, _tx_buf, 15000);
 }
 
 void ST7305_U8g2::fullInit()
