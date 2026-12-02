@@ -43,8 +43,8 @@
 #define PIN_BTN_PAUSE        1   // POWER / Middle Button: Play/Pause Toggle
 #define PIN_BTN_NEXT         18  // KEY Button: Single Click = Next, Double Click = Vol Up
 
-#define BUTTON_DEBOUNCE_MS   40
-#define DOUBLE_CLICK_MS      280 // Double click window threshold
+#define BUTTON_DEBOUNCE_MS   25
+#define DOUBLE_CLICK_MS      240 // Double click window threshold
 
 // ============================================================================
 // SDMMC CARD CONFIGURATION (1-Bit Mode)

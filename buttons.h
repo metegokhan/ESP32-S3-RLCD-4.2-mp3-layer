@@ -34,9 +34,10 @@ private:
 public:
     ButtonManager();
     void begin();
+    void resetState();
     
-    // Non-blocking update method returns single, double, triple or long press events
-    ButtonEvent checkEvents();
+    // Non-blocking update method; in menuMode, single clicks fire immediately on release with 0ms multi-click delay
+    ButtonEvent checkEvents(bool menuMode = false);
 };
 
 extern ButtonManager Buttons;

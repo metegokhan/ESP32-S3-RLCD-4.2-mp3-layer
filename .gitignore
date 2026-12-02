@@ -1,15 +1,5 @@
-# Arduino IDE / Build files
 build/
-*.elf
 *.bin
-*.hex
-
-# VS Code / IDE metadata
-.vscode/
-.idea/
-*.suo
-*.user
-
-# Temporary OS files
+*.elf
+*.map
 .DS_Store
-Thumbs.db

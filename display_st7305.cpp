@@ -16,7 +16,7 @@ void ST7305Display::begin() {
     u8g2 = lcdDriver.getU8g2();
 
     if (u8g2) {
-        u8g2->setFont(u8g2_font_6x12_tr);
+        u8g2->setFont(u8g2_font_6x12_te);
         u8g2->setFontMode(1);
     }
     clear(COLOR_BG);
@@ -90,22 +90,46 @@ void ST7305Display::drawString(int16_t x, int16_t y, const char* str, uint8_t co
     
     u8g2->setDrawColor(color);
     if (size == 1) {
-        u8g2->setFont(u8g2_font_6x12_tr);
-        u8g2->drawStr(x, y + 10, str);
+        u8g2->setFont(u8g2_font_6x12_te);
+        u8g2->drawUTF8(x, y + 10, str);
     } else {
-        u8g2->setFont(u8g2_font_profont17_tr);
-        u8g2->drawStr(x, y + 14, str);
+        u8g2->setFont(u8g2_font_8x13_te);
+        u8g2->drawUTF8(x, y + 12, str);
     }
+}
+
+void ST7305Display::drawStringClipped(int16_t x, int16_t y, int16_t clipX0, int16_t clipX1, const char* str, uint8_t color, uint8_t size) {
+    if (!u8g2 || y < 0 || y >= ACTIVE_Y_HEIGHT || clipX1 <= clipX0) return;
+    if (clipX0 < 0) clipX0 = 0;
+    if (clipX1 > SCREEN_WIDTH - 1) clipX1 = SCREEN_WIDTH - 1;
+    int16_t clipY1 = y + (size == 1 ? 14 : 16);
+    if (clipY1 > SCREEN_HEIGHT - 1) clipY1 = SCREEN_HEIGHT - 1;
+
+    u8g2->setClipWindow(clipX0, y, clipX1, clipY1);
+    u8g2->setDrawColor(color);
+    if (size == 1) {
+        u8g2->setFont(u8g2_font_6x12_te);
+        u8g2->drawUTF8(x, y + 10, str);
+    } else {
+        u8g2->setFont(u8g2_font_8x13_te);
+        u8g2->drawUTF8(x, y + 12, str);
+    }
+    u8g2->setMaxClipWindow();
+}
+
+int16_t ST7305Display::getStringWidth(const char* str, uint8_t size) {
+    if (!u8g2 || !str) return 0;
+    if (size == 1) {
+        u8g2->setFont(u8g2_font_6x12_te);
+    } else {
+        u8g2->setFont(u8g2_font_8x13_te);
+    }
+    return u8g2->getUTF8Width(str);
 }
 
 void ST7305Display::drawStringCenterRightHalf(int16_t y, const char* str, uint8_t color, uint8_t size) {
     if (!u8g2) return;
-    if (size == 1) {
-        u8g2->setFont(u8g2_font_6x12_tr);
-    } else {
-        u8g2->setFont(u8g2_font_profont17_tr);
-    }
-    int16_t strW = u8g2->getStrWidth(str);
+    int16_t strW = getStringWidth(str, size);
     int16_t x = ACTIVE_X_OFFSET + (ACTIVE_X_WIDTH - strW) / 2;
     if (x < ACTIVE_X_OFFSET) x = ACTIVE_X_OFFSET;
     drawString(x, y, str, color, size);

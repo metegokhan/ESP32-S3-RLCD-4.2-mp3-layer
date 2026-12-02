@@ -30,6 +30,8 @@ public:
     void drawRoundRect(int16_t x, int16_t y, int16_t w, int16_t h, int16_t r, uint8_t color);
     void drawChar(int16_t x, int16_t y, char c, uint8_t color, uint8_t size = 1);
     void drawString(int16_t x, int16_t y, const char* str, uint8_t color, uint8_t size = 1);
+    void drawStringClipped(int16_t x, int16_t y, int16_t clipX0, int16_t clipX1, const char* str, uint8_t color, uint8_t size = 1);
+    int16_t getStringWidth(const char* str, uint8_t size = 1);
     void drawStringCenterRightHalf(int16_t y, const char* str, uint8_t color, uint8_t size = 1);
     void drawBitmap(int16_t x, int16_t y, const uint8_t* bm, int16_t w, int16_t h, uint8_t color);
 };

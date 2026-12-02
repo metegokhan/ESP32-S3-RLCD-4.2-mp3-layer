@@ -1,37 +1,82 @@
 # Waveshare ESP32-S3-RLCD-4.2 High-Performance MP3 Player
 
-A robust, crash-free MP3 player application for the **Waveshare ESP32-S3-RLCD-4.2** board (ST7305 RLCD Display + ES8311 I2S Audio Codec + SDMMC SD Card).
+A fast, feature-rich MP3 player for the **Waveshare ESP32-S3-RLCD-4.2** board (4.2" 400x300 ST7305 Reflective LCD + ES8311 I2S Audio Codec + SDMMC SD Card), featuring an interactive startup menu, persistent SD settings, `.m3u` playlist support, bilingual **English / Turkish** UI, sleep timer with automatic volume fade, and three retro arcade visualizers (**Chrome Dino Run**, **Galaga**, and **Pac-Man**).
 
-> **AI Engineering Credit:** Designed, engineered, coded, and documented by **Google DeepMind Antigravity & Gemini** in pair-programming collaboration with Mete Gökhan.
+> **AI Engineering Credit:** Designed, engineered, coded, and documented by **Google DeepMind Antigravity & Gemini** in pair-programming collaboration with Mete Gökhan ([@metegokhan](https://github.com/metegokhan)).
+
+---
+
+## 📸 Screenshots
+
+| Start Menu | Settings (Saved to SD) |
+|---|---|
+| ![Start Menu](docs/screenshots/start_menu.png) | ![Settings Menu](docs/screenshots/settings_menu.png) |
+
+| Player + Live Playlist + Chrome Dino Run | Galaga Arcade Visualizer | Pac-Man Maze Visualizer |
+|---|---|---|
+| ![Chrome Dino Run](docs/screenshots/player_dino_playlist.png) | ![Galaga Arcade](docs/screenshots/player_galaga.png) | ![Pac-Man Maze](docs/screenshots/player_pacman.png) |
 
 ---
 
 ## 🌟 Key Features
 
-- **Real-Time Hardware MP3 Decoding:** Powered by ultra-lightweight `minimp3` C decoder for 100% crash-free MP3 playback directly from SD card.
-- **Dynamic Pitch & Speed Correction:** Automatically detects and updates I2S clock sample rates (`44.1kHz`, `48kHz`, `32kHz`, `22.05kHz`, etc.) per track to guarantee **100% natural playback speed and pitch**.
-- **Exact Progress & Duration Tracking:** Computes real-time playback percentage directly from the MP3 byte stream position (`file.position() / file.size()`), ensuring the progress bar fills from 0% to 100% at the exact millisecond the song finishes.
-- **Repeat Modes:** Supports Single Track Repeat (`RPT:ONE`), All Tracks Loop (`RPT:ALL`), and Play-Once Stop (`RPT:OFF`).
-- **Dual-Core FreeRTOS Architecture:**
-  - **Core 0:** RLCD UI rendering (25 FPS), button gesture detection, and retro game simulation.
-  - **Core 1:** High-priority FreeRTOS Audio Task with dedicated 16KB stack for MP3 decoding and I2S DMA streaming.
-- **ID3 Tag Parser & Skipper:** Automatically parses and skips embedded ID3 metadata / album artwork tags to prevent audio popping.
-- **Support for Both Full-Screen & Damaged Screen Modes:** Easily switchable via `config.h`!
-  - `BROKEN_SCREEN_MODE = 0`: Full-screen 400x300 Landscape mode for undamaged screens (with 180° rotation option).
-  - `BROKEN_SCREEN_MODE = 1`: Right-half 150x400 Portrait mode for boards with damaged left screen area.
+### ⚡ Fast Boot & Instant Playback
+- **POSIX High-Speed SDMMC Scanning:** Mounts SDMMC at up to 40 MHz (1-bit mode) and scans directories via `opendir()` / `readdir()` without opening individual files — discovering 100+ MP3s in ~20 ms.
+- **16 KB Burst Buffer & Instant MP3 Sync Skip:** Powered by `minimp3` on a dedicated Core 1 FreeRTOS task (`16 KB` stack). Automatically skips stacked ID3v2 headers, embedded album art, and padding bytes at full speed for snappy track transitions.
+- **Dynamic Pitch & Speed Correction:** Automatically matches I2S clock sample rates (`44.1 kHz`, `48 kHz`, `32 kHz`, `22.05 kHz`, etc.) per track.
+
+### 📋 Startup Menu & M3U Playlist Support
+- **Interactive Startup Menu:** Appears on boot with a configurable countdown (`1s`, `3s`, or `5s`). If untouched, automatically continues playback.
+- **Direct `.m3u` / `.m3u8` Access:** Discovers `.m3u` and `.m3u8` playlists in `/`, `/playlists`, `/mp3`, `/music`, and `/audio` and lists them directly on the Startup Menu as well as in the `Playlist` menu.
+- **Extended M3U (`#EXTINF`) Support:** Parses track durations and titles from `#EXTINF`, normalizes Windows/Unix paths, and falls back smoothly across common folders.
+- **Live Scrolling Playlist Panel:** Displays track number, horizontally scrolling long song titles, and `MM:SS` duration. Choose between 3 layouts:
+  - **Top (Right):** Song title & progress on the left, live 6-row playlist on the right, and game visualizer below.
+  - **Replace Game:** Full-height 12-row playlist in place of the game visualizer.
+  - **Off:** Classic full-width track header + full-size game visualizer.
+
+### ⚙️ Persistent Settings (`/settings.cfg` on SD Card)
+All settings are saved automatically to `/settings.cfg` on the SD card and restored on every boot:
+
+| Setting | Options | Default |
+|---|---|---|
+| **Language / Dil** | `English`, `Türkçe` | `English` |
+| **Repeat Mode** | `All (ALL)`, `Track (ONE)`, `None (OFF)` | `All (ALL)` |
+| **Game Visualizer** | `Off`, `Auto (Cycle)`, `Dino Run`, `Galaga`, `Pac-Man` | `Auto (Cycle)` |
+| **Playlist View** | `Off`, `Top (Right)`, `Replace Game` | `Top (Right)` |
+| **Default Volume** | `10%` – `100%` (10% steps) | `60%` |
+| **Auto-Off Timer** | `Off`, `15`, `30`, `45`, `60`, `90` min (enters ESP32 deep sleep) | `30 min` |
+| **Auto Volume Fade** | `On (-3%/min in last 30 min)`, `Off` | `On` |
+| **MP3 Scan Folder** | `/mp3`, `/audio`, `/music`, `SD Root`, `All` | `All` |
+| **Start Menu Timeout** | `1`, `3`, `5` sec | `5 sec` |
+
+### 🕹️ 3 Retro Arcade Game Visualizers (25 FPS)
+When set to **Auto (Cycle)**, the active arcade simulation switches automatically with every track:
+1. **Chrome Dino Run:** 2x-scaled authentic Chrome T-Rex with running, jumping, and ducking animations, cacti clusters, flapping Pterodactyls (auto-ducks under mid-altitude birds!), parallax clouds, and desert horizon.
+2. **Galaga Arcade:** Boss Galaga, Butterfly, and Bee formations, sinusoidal diving attackers, enemy plasma bolts, smart dodging/firing fighter AI, pixel starburst explosions, and twinkling starfield.
+3. **Pac-Man Maze:** 24x10 symmetric wrap-around arcade maze with directional chomping Pac-Man, 3 ghosts, blinking power pellets, frightened ghost chase mode, and level progression.
 
 ---
 
-## 🔘 Button Controls & Multi-Gesture Mapping
+## 🔘 Button Controls
 
-*Note: The physical board POWER button controls a hardware LDO/MOSFET power circuit. All player functions are intuitively controlled via the physical **BOOT (GPIO 0)** and **KEY (GPIO 18)** buttons:*
+*All controls use the physical **KEY (GPIO 18 — Left)** and **BOOT (GPIO 0 — Right)** buttons (180° flipped landscape orientation).*
 
-| Gesture | Left Physical Button (KEY / GPIO 18) | Right Physical Button (BOOT / GPIO 0) |
+### In Menus (Start Menu / Settings / Playlist) — Instant Zero-Lag Response
+| Action | Button |
+|---|---|
+| **Move Up** | Left Button (`KEY` / GPIO 18) — Single Click |
+| **Move Down** | Right Button (`BOOT` / GPIO 0) — Single Click |
+| **Select / Toggle Setting / Play** | Either Button — **Long Press (>0.4s)** |
+
+### During Playback
+| Gesture | Left Button (`KEY` / GPIO 18) | Right Button (`BOOT` / GPIO 0) |
 |---|---|---|
-| **Single Click (1x)** | Önceki Şarkı (Previous Track) ⬅️ | Sonraki Şarkı (Next Track) ➡️ |
-| **Double Click (2x)** | Ses Kıs (-10% Volume Down) 🔉 | Ses Aç (+10% Volume Up) 🔊 |
-| **Triple Click (3x)** | Tekrar Modu Değiştir (`RPT: ALL` / `ONE` / `OFF`) 🔁 | Tekrar Modu Değiştir (`RPT: ALL` / `ONE` / `OFF`) 🔁 |
-| **Long Press (>0.4s)** | **Oynat / Duraklat (Play / Pause Toggle)** ⏯️ | **Oynat / Duraklat (Play / Pause Toggle)** ⏯️ |
+| **Single Click (1x)** | Previous Track ⬅️ *(wraps to last track from #1)* | Next Track ➡️ |
+| **Double Click (2x)** | Volume Down (`-10%`) 🔉 | Volume Up (`+10%`) 🔊 |
+| **Triple Click (3x)** | Cycle Repeat Mode (`ALL` / `ONE` / `OFF`) 🔁 | Cycle Repeat Mode (`ALL` / `ONE` / `OFF`) 🔁 |
+| **Long Press (>0.4s)** | **Play / Pause Toggle** ⏯️ | **Play / Pause Toggle** ⏯️ |
+
+*(When the Auto-Off timer puts the device into deep sleep, press **BOOT (GPIO 0)** to wake it up.)*
 
 ---
 
@@ -40,6 +85,7 @@ A robust, crash-free MP3 player application for the **Waveshare ESP32-S3-RLCD-4.
 ### Prerequisites
 - [Arduino IDE](https://www.arduino.cc/en/software) or `arduino-cli`
 - ESP32 Board Package v3.0+
+- `U8g2` Library
 
 ### Board Settings
 - **Board:** ESP32S3 Dev Module
@@ -48,10 +94,15 @@ A robust, crash-free MP3 player application for the **Waveshare ESP32-S3-RLCD-4.
 - **PSRAM:** OPI PSRAM Enabled
 - **USB CDC On Boot:** Enabled
 
-### Arduino CLI Upload Command
+### Arduino CLI Compile & Upload Commands
 ```bash
-arduino-cli compile --fqbn esp32:esp32:esp32s3:CDCOnBoot=cdc,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,PSRAM=opi .
-arduino-cli upload -p COM7 --fqbn esp32:esp32:esp32s3:CDCOnBoot=cdc,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,PSRAM=opi .
+arduino-cli compile \
+  --fqbn esp32:esp32:esp32s3:CDCOnBoot=cdc,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,PSRAM=opi \
+  --output-dir build .
+
+arduino-cli upload -p /dev/ttyACM3 \
+  --fqbn esp32:esp32:esp32s3:CDCOnBoot=cdc,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,PSRAM=opi \
+  --input-dir build
 ```
 
 ---
