@@ -682,7 +682,16 @@ void AudioPlayer::processAudioTask() {
                         }
                     }
 
-                    size_t pcmBytes = samples * mp3FrameInfo.channels * sizeof(int16_t);
+                    if (mp3FrameInfo.channels == 1) {
+                        // Expand MONO -> STEREO in-place (backwards) so I2S stereo DMA plays at exact 1.0x speed
+                        for (int i = samples - 1; i >= 0; i--) {
+                            int16_t s = pcmBuf[i];
+                            pcmBuf[i * 2]     = s;
+                            pcmBuf[i * 2 + 1] = s;
+                        }
+                    }
+
+                    size_t pcmBytes = (size_t)samples * 2 * sizeof(int16_t);
                     size_t bytesWritten = 0;
                     if (audioMutex) xSemaphoreGive(audioMutex);
                     i2s_write(I2S_NUM_0, pcmBuf, pcmBytes, &bytesWritten, 50);
