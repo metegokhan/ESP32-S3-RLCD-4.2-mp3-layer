@@ -89,6 +89,9 @@ AudioPlayer::AudioPlayer() {
     currentTrackIdx = -1;
     totalPlaylists = 0;
     strncpy(activeSourceName, "SD Kart", sizeof(activeSourceName));
+    activeSourcePath[0] = '\0';
+    activeSourceIsM3U = false;
+    activeFolderMode = SCAN_ALL;
     state = STATE_STOPPED;
     repeatMode = REPEAT_ALL;
     trackDurationSec = 180;
@@ -348,6 +351,9 @@ bool AudioPlayer::loadFolderTracks(uint8_t scanFolderMode) {
     stopPlayback();
     totalTracks = 0;
     currentTrackIdx = -1;
+    activeSourceIsM3U = false;
+    activeSourcePath[0] = '\0';
+    activeFolderMode = scanFolderMode;
 
     if (!isSdAvailable) return false;
 
@@ -370,7 +376,7 @@ bool AudioPlayer::loadFolderTracks(uint8_t scanFolderMode) {
             break;
         case SCAN_ALL:
         default:
-            strncpy(activeSourceName, "Tüm MP3", sizeof(activeSourceName));
+            strncpy(activeSourceName, "All MP3", sizeof(activeSourceName));
             scanFolderDir("/");
             scanFolderDir("/mp3");
             scanFolderDir("/music");
@@ -378,7 +384,6 @@ bool AudioPlayer::loadFolderTracks(uint8_t scanFolderMode) {
             break;
     }
 
-    // Fallback: if chosen subfolder had 0 tracks, scan root+common folders so user isn't stuck in silence
     if (totalTracks == 0 && scanFolderMode != SCAN_ALL) {
         scanFolderDir("/");
         scanFolderDir("/mp3");
@@ -390,15 +395,15 @@ bool AudioPlayer::loadFolderTracks(uint8_t scanFolderMode) {
     return (totalTracks > 0);
 }
 
-bool AudioPlayer::loadM3UPlaylist(int16_t playlistIdx) {
-    if (!isSdAvailable || playlistIdx < 0 || playlistIdx >= totalPlaylists) return false;
+bool AudioPlayer::loadM3UFilePath(const char* relM3uPath, const char* displayName) {
+    if (!isSdAvailable || !relM3uPath || relM3uPath[0] == '\0') return false;
 
     stopPlayback();
     totalTracks = 0;
     currentTrackIdx = -1;
 
     char fullM3uPath[MAX_PATH_LEN + 16];
-    snprintf(fullM3uPath, sizeof(fullM3uPath), "/sdcard%s", playlistPath[playlistIdx]);
+    snprintf(fullM3uPath, sizeof(fullM3uPath), "/sdcard%s", relM3uPath);
 
     FILE* f = fopen(fullM3uPath, "r");
     if (!f) {
@@ -406,9 +411,21 @@ bool AudioPlayer::loadM3UPlaylist(int16_t playlistIdx) {
         return false;
     }
 
-    // Extract base directory of the .m3u file
+    activeSourceIsM3U = true;
+    strncpy(activeSourcePath, relM3uPath, sizeof(activeSourcePath) - 1);
+    activeSourcePath[sizeof(activeSourcePath) - 1] = '\0';
+
+    if (displayName && displayName[0] != '\0') {
+        strncpy(activeSourceName, displayName, sizeof(activeSourceName) - 1);
+        activeSourceName[sizeof(activeSourceName) - 1] = '\0';
+    } else {
+        const char* base = strrchr(relM3uPath, '/');
+        strncpy(activeSourceName, base ? (base + 1) : relM3uPath, sizeof(activeSourceName) - 1);
+        activeSourceName[sizeof(activeSourceName) - 1] = '\0';
+    }
+
     char baseDir[MAX_PATH_LEN];
-    strncpy(baseDir, playlistPath[playlistIdx], sizeof(baseDir) - 1);
+    strncpy(baseDir, relM3uPath, sizeof(baseDir) - 1);
     baseDir[sizeof(baseDir) - 1] = '\0';
     char* lastSlash = strrchr(baseDir, '/');
     if (lastSlash && lastSlash != baseDir) {
@@ -417,20 +434,15 @@ bool AudioPlayer::loadM3UPlaylist(int16_t playlistIdx) {
         baseDir[0] = '\0';
     }
 
-    strncpy(activeSourceName, playlistName[playlistIdx], sizeof(activeSourceName) - 1);
-    activeSourceName[sizeof(activeSourceName) - 1] = '\0';
-
     char line[256];
     char pendingTitle[MAX_NAME_LEN] = {0};
     uint16_t pendingDur = 0;
 
     while (fgets(line, sizeof(line), f) && totalTracks < MAX_TRACKS) {
-        // Strip UTF-8 BOM if present on first line
         char* p = line;
         if ((uint8_t)p[0] == 0xEF && (uint8_t)p[1] == 0xBB && (uint8_t)p[2] == 0xBF) {
             p += 3;
         }
-        // Trim leading/trailing whitespace & CR/LF
         while (*p == ' ' || *p == '\t') p++;
         size_t len = strlen(p);
         while (len > 0 && (p[len - 1] == '\r' || p[len - 1] == '\n' || p[len - 1] == ' ' || p[len - 1] == '\t')) {
@@ -453,12 +465,10 @@ bool AudioPlayer::loadM3UPlaylist(int16_t playlistIdx) {
             continue;
         }
 
-        // Normalize Windows backslashes to forward slashes
         for (size_t i = 0; i < len; i++) {
             if (p[i] == '\\') p[i] = '/';
         }
 
-        // Build candidate relative path
         char resolved[MAX_PATH_LEN];
         if (p[0] == '/') {
             strncpy(resolved, p, sizeof(resolved) - 1);
@@ -469,7 +479,6 @@ bool AudioPlayer::loadM3UPlaylist(int16_t playlistIdx) {
             snprintf(resolved, sizeof(resolved), "/%s", p);
         }
 
-        // Verify existence; if not found, try common folders
         if (!sdFileExists(resolved)) {
             const char* baseOnly = strrchr(p, '/');
             baseOnly = baseOnly ? (baseOnly + 1) : p;
@@ -502,6 +511,123 @@ bool AudioPlayer::loadM3UPlaylist(int16_t playlistIdx) {
     return (totalTracks > 0);
 }
 
+bool AudioPlayer::loadM3UPlaylist(int16_t playlistIdx) {
+    if (!isSdAvailable || playlistIdx < 0 || playlistIdx >= totalPlaylists) return false;
+    return loadM3UFilePath(playlistPath[playlistIdx], playlistName[playlistIdx]);
+}
+
+bool AudioPlayer::saveResumeState() {
+    if (!isSdAvailable || totalTracks == 0 || currentTrackIdx < 0 || currentTrackIdx >= totalTracks) {
+        return false;
+    }
+
+    // Lock audioMutex briefly (~2ms) so SDMMC access doesn't collide with Core 1 reads
+    if (audioMutex && xSemaphoreTake(audioMutex, pdMS_TO_TICKS(50)) != pdTRUE) {
+        return false;
+    }
+
+    FILE* f = fopen("/sdcard/resume.cfg", "w");
+    bool ok = false;
+    if (f) {
+        // Note: Volume is intentionally NOT saved here; volume always loads from Settings.defaultVolume
+        fprintf(f, "type=%u\n", activeSourceIsM3U ? 1 : 0);
+        fprintf(f, "folder=%u\n", activeFolderMode);
+        fprintf(f, "m3u=%s\n", activeSourceIsM3U ? activeSourcePath : "");
+        fprintf(f, "track=%s\n", trackPath[currentTrackIdx]);
+        fprintf(f, "idx=%d\n", currentTrackIdx);
+        fprintf(f, "pos=%lu\n", (unsigned long)currentFilePos);
+        fclose(f);
+        ok = true;
+    }
+
+    if (audioMutex) xSemaphoreGive(audioMutex);
+    return ok;
+}
+
+bool AudioPlayer::resumeLastSession(uint8_t fallbackFolderMode) {
+    if (!isSdAvailable) return false;
+
+    FILE* f = fopen("/sdcard/resume.cfg", "r");
+    if (!f) {
+        Serial.println("[RESUME] No resume.cfg found, starting fresh.");
+        if (loadFolderTracks(fallbackFolderMode)) {
+            playTrack(0, 0);
+            return true;
+        }
+        return false;
+    }
+
+    uint8_t srcType = 0;
+    uint8_t folderMode = fallbackFolderMode;
+    char m3uPath[MAX_PATH_LEN] = {0};
+    char savedTrack[MAX_PATH_LEN] = {0};
+    int16_t savedIdx = 0;
+    uint32_t savedPos = 0;
+
+    char line[256];
+    while (fgets(line, sizeof(line), f)) {
+        size_t len = strlen(line);
+        while (len > 0 && (line[len - 1] == '\r' || line[len - 1] == '\n')) {
+            line[--len] = '\0';
+        }
+        char* eq = strchr(line, '=');
+        if (!eq) continue;
+        *eq = '\0';
+        const char* key = line;
+        const char* val = eq + 1;
+
+        if (strcmp(key, "type") == 0) {
+            srcType = (uint8_t)atoi(val);
+        } else if (strcmp(key, "folder") == 0) {
+            folderMode = (uint8_t)atoi(val);
+        } else if (strcmp(key, "m3u") == 0) {
+            strncpy(m3uPath, val, sizeof(m3uPath) - 1);
+        } else if (strcmp(key, "track") == 0) {
+            strncpy(savedTrack, val, sizeof(savedTrack) - 1);
+        } else if (strcmp(key, "idx") == 0) {
+            savedIdx = (int16_t)atoi(val);
+        } else if (strcmp(key, "pos") == 0) {
+            savedPos = (uint32_t)strtoul(val, nullptr, 10);
+        }
+    }
+    fclose(f);
+
+    bool loaded = false;
+    if (srcType == 1 && m3uPath[0] != '\0') {
+        loaded = loadM3UFilePath(m3uPath, nullptr);
+    }
+    if (!loaded) {
+        loaded = loadFolderTracks(folderMode < SCAN_COUNT ? folderMode : fallbackFolderMode);
+    }
+    if (!loaded || totalTracks == 0) {
+        return false;
+    }
+
+    // Match saved track by exact path first, fallback to saved index
+    int16_t targetIdx = -1;
+    if (savedTrack[0] != '\0') {
+        for (int16_t i = 0; i < (int16_t)totalTracks; i++) {
+            if (strcmp(trackPath[i], savedTrack) == 0) {
+                targetIdx = i;
+                break;
+            }
+        }
+    }
+    if (targetIdx < 0) {
+        if (savedIdx >= 0 && savedIdx < (int16_t)totalTracks) {
+            targetIdx = savedIdx;
+        } else {
+            targetIdx = 0;
+            savedPos = 0;
+        }
+    }
+
+    Serial.printf("[RESUME] Restoring %s -> track [%d/%u] at byte %lu\n",
+                  activeSourceName, targetIdx + 1, totalTracks, (unsigned long)savedPos);
+    playTrack(targetIdx, savedPos);
+    return true;
+}
+
 void AudioPlayer::stopPlayback() {
     state = STATE_STOPPED;
     if (audioMutex) xSemaphoreTake(audioMutex, portMAX_DELAY);
@@ -515,13 +641,18 @@ void AudioPlayer::stopPlayback() {
 }
 
 void AudioPlayer::stopAndSleep() {
+    saveResumeState();
     stopPlayback();
+    // Mute & power down ES8311 DAC + analog blocks + speaker PA for minimum deep-sleep current
     writeES8311Reg(0x31, 0x60); // Mute DAC
     writeES8311Reg(0x32, 0x00); // Volume 0
+    writeES8311Reg(0x0D, 0xFC); // Power down analog/VREF/DAC
+    writeES8311Reg(0x0E, 0x6A); // Power down PGA/ADC
+    writeES8311Reg(0x00, 0x00); // Chip power down
     digitalWrite(PIN_PA_CTRL, LOW); // Power off speaker amplifier
 }
 
-void AudioPlayer::playTrack(int16_t index) {
+void AudioPlayer::playTrack(int16_t index, uint32_t resumeBytePos) {
     if (totalTracks == 0) return;
 
     if (index < 0) index = totalTracks - 1;
@@ -575,6 +706,14 @@ void AudioPlayer::playTrack(int16_t index) {
                     currentMp3File.seek(offset);
                     break;
                 }
+            }
+
+            // Seek to saved resume position if valid
+            if (resumeBytePos > offset && fsize > 4096 && resumeBytePos < (fsize - 4096)) {
+                offset = resumeBytePos;
+                currentMp3File.seek(offset);
+                Serial.printf("[PLAYER] Resumed at byte offset %lu / %lu\n",
+                              (unsigned long)offset, (unsigned long)fsize);
             }
             currentFilePos = offset;
 

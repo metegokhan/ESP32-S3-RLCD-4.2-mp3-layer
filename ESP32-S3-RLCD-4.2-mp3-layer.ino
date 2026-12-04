@@ -23,6 +23,7 @@
 #include "audio_player.h"
 #include "game_anim.h"
 #include "esp_sleep.h"
+#include "driver/rtc_io.h"
 
 enum UiScreen : uint8_t {
     UI_START_MENU = 0,
@@ -54,6 +55,10 @@ bool sleepTimerActive = false;
 unsigned long lastSleepTickMs = 0;
 uint8_t fadeSecondCounter = 0;
 
+// Periodic 10-second resume save timer
+unsigned long lastResumeSaveMs = 0;
+const unsigned long RESUME_SAVE_INTERVAL_MS = 10000;
+
 // Tiny bilingual helper
 static inline const char* tr(const char* en, const char* turkish) {
     return Settings.isTurkish() ? turkish : en;
@@ -77,18 +82,32 @@ void resetSleepTimer() {
 
 void applySettingsToPlayer() {
     Player.setRepeatMode((RepeatMode)Settings.data.repeatMode);
+    // Volume always starts from Settings.defaultVolume (never restored from resume.cfg)
     Player.setVolume(Settings.data.defaultVolume);
     resetSleepTimer();
+}
+
+void enterPlayerResume() {
+    applySettingsToPlayer();
+    Player.resumeLastSession(Settings.data.scanFolder);
+    GameAnim.syncTrack(Player.getCurrentTrackIndex(), Settings.data.gameMode);
+    currentScreen = UI_PLAYER;
+    Buttons.resetState();
+    lastResumeSaveMs = millis();
+    titleScrollOffset = 0;
+    listScrollOffset = 0;
 }
 
 void enterPlayerFromFolder(uint8_t folderMode) {
     applySettingsToPlayer();
     if (Player.loadFolderTracks(folderMode)) {
-        Player.playTrack(0);
+        Player.playTrack(0, 0);
+        Player.saveResumeState();
     }
     GameAnim.syncTrack(Player.getCurrentTrackIndex(), Settings.data.gameMode);
     currentScreen = UI_PLAYER;
     Buttons.resetState();
+    lastResumeSaveMs = millis();
     titleScrollOffset = 0;
     listScrollOffset = 0;
 }
@@ -96,21 +115,24 @@ void enterPlayerFromFolder(uint8_t folderMode) {
 void enterPlayerFromM3U(int16_t m3uIndex) {
     applySettingsToPlayer();
     if (Player.loadM3UPlaylist(m3uIndex)) {
-        Player.playTrack(0);
+        Player.playTrack(0, 0);
+        Player.saveResumeState();
     } else {
         if (Player.loadFolderTracks(SCAN_ALL)) {
-            Player.playTrack(0);
+            Player.playTrack(0, 0);
+            Player.saveResumeState();
         }
     }
     GameAnim.syncTrack(Player.getCurrentTrackIndex(), Settings.data.gameMode);
     currentScreen = UI_PLAYER;
     Buttons.resetState();
+    lastResumeSaveMs = millis();
     titleScrollOffset = 0;
     listScrollOffset = 0;
 }
 
 void enterSleepMode() {
-    Serial.println("[SLEEP] Auto-off timer reached 0. Entering deep sleep...");
+    Serial.println("[SLEEP] Auto-off timer reached 0. Saving resume & entering deep sleep...");
     Player.stopAndSleep();
 
     Screen.clear(COLOR_BG);
@@ -118,11 +140,25 @@ void enterSleepMode() {
     Screen.drawRect(33, 98, 334, 104, COLOR_FG);
     Screen.drawStringCenterRightHalf(125, tr("SLEEP MODE", "UYKU MODU"), COLOR_FG, 2);
     Screen.drawStringCenterRightHalf(155, tr("Auto power-off completed.", "Otomatik kapanma tamamlandı."), COLOR_FG, 1);
-    Screen.drawStringCenterRightHalf(175, tr("Press BOOT button to wake up.", "Açmak için BOOT tuşuna basın."), COLOR_FG, 1);
+    Screen.drawStringCenterRightHalf(175, tr("Press any button to wake up.", "Uyandırmak için bir tuşa basın."), COLOR_FG, 1);
     Screen.display();
 
-    delay(300);
-    esp_sleep_enable_ext0_wakeup((gpio_num_t)PIN_BTN_PREV, 0);
+    // Ensure both buttons are released before arming wakeup
+    unsigned long waitStart = millis();
+    while ((digitalRead(PIN_BTN_PREV) == LOW || digitalRead(PIN_BTN_NEXT) == LOW) &&
+           (millis() - waitStart < 1500)) {
+        delay(20);
+    }
+    delay(150);
+
+    // Enable RTC pull-ups and EXT1 ANY_LOW wakeup on BOTH GPIO 0 (Right/BOOT) and GPIO 18 (Left/KEY)
+    rtc_gpio_pullup_en((gpio_num_t)PIN_BTN_PREV);
+    rtc_gpio_pulldown_dis((gpio_num_t)PIN_BTN_PREV);
+    rtc_gpio_pullup_en((gpio_num_t)PIN_BTN_NEXT);
+    rtc_gpio_pulldown_dis((gpio_num_t)PIN_BTN_NEXT);
+
+    uint64_t wakeMask = (1ULL << PIN_BTN_PREV) | (1ULL << PIN_BTN_NEXT);
+    esp_sleep_enable_ext1_wakeup(wakeMask, ESP_EXT1_WAKEUP_ANY_LOW);
     esp_deep_sleep_start();
 }
 
@@ -693,7 +729,7 @@ void handleStartMenuButton(ButtonEvent event) {
 
         case BTN_PAUSE_CLICK: // Long Press -> Select
             if (startMenuCursor == 0) {
-                enterPlayerFromFolder(Settings.data.scanFolder);
+                enterPlayerResume();
             } else if (startMenuCursor == 1) {
                 settingsCursor = 0;
                 currentScreen = UI_SETTINGS;
@@ -791,6 +827,8 @@ void handlePlayerButton(ButtonEvent event) {
         case BTN_NEXT_CLICK:
             Serial.println("[BTN] Left Single -> Previous Track");
             Player.prevTrack();
+            Player.saveResumeState();
+            lastResumeSaveMs = millis();
             break;
 
         case BTN_NEXT_DOUBLE_CLICK:
@@ -806,6 +844,8 @@ void handlePlayerButton(ButtonEvent event) {
         case BTN_PREV_CLICK:
             Serial.println("[BTN] Right Single -> Next Track");
             Player.nextTrack();
+            Player.saveResumeState();
+            lastResumeSaveMs = millis();
             break;
 
         case BTN_PREV_DOUBLE_CLICK:
@@ -821,6 +861,8 @@ void handlePlayerButton(ButtonEvent event) {
         case BTN_PAUSE_CLICK:
             Serial.println("[BTN] Long Press -> Play/Pause");
             Player.togglePlayPause();
+            Player.saveResumeState();
+            lastResumeSaveMs = millis();
             break;
 
         default:
@@ -872,8 +914,8 @@ void loop() {
             handleStartMenuButton(event);
             if (currentScreen == UI_START_MENU &&
                 (millis() - startMenuLastActivity >= (uint32_t)Settings.data.startMenuTimeout * 1000UL)) {
-                Serial.println("[MENU] Start menu timeout -> Auto-continuing playback.");
-                enterPlayerFromFolder(Settings.data.scanFolder);
+                Serial.println("[MENU] Start menu timeout -> Auto-resuming last session.");
+                enterPlayerResume();
             }
             break;
 
@@ -888,6 +930,10 @@ void loop() {
         case UI_PLAYER:
             handlePlayerButton(event);
             updateSleepTimer();
+            if (Player.isPlaying() && (millis() - lastResumeSaveMs >= RESUME_SAVE_INTERVAL_MS)) {
+                lastResumeSaveMs = millis();
+                Player.saveResumeState();
+            }
             break;
     }
 

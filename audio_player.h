@@ -36,6 +36,9 @@ private:
     char playlistName[MAX_PLAYLISTS][MAX_NAME_LEN];
     uint16_t totalPlaylists;
     char activeSourceName[MAX_NAME_LEN];
+    char activeSourcePath[MAX_PATH_LEN];
+    bool activeSourceIsM3U;
+    uint8_t activeFolderMode;
 
     volatile PlaybackState state;
     RepeatMode repeatMode;
@@ -57,6 +60,7 @@ private:
     void scanM3UInDir(const char* relDir);
     void addTrack(const char* relPath, const char* displayTitle, uint16_t durSec);
     void startAudioTaskIfNeeded();
+    bool loadM3UFilePath(const char* relM3uPath, const char* displayName);
 
 public:
     AudioPlayer();
@@ -68,8 +72,12 @@ public:
     bool loadFolderTracks(uint8_t scanFolderMode);
     bool loadM3UPlaylist(int16_t playlistIdx);
 
+    // Resume Persistence (/sdcard/resume.cfg)
+    bool saveResumeState();
+    bool resumeLastSession(uint8_t fallbackFolderMode);
+
     // Playback Controls
-    void playTrack(int16_t index);
+    void playTrack(int16_t index, uint32_t resumeBytePos = 0);
     void nextTrack();
     void prevTrack();
     void togglePlayPause();
