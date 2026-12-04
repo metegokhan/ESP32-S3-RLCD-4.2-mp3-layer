@@ -117,6 +117,15 @@ public:
     uint32_t getCurrentPositionSec() const;
     uint32_t getTrackDurationSec() const;
     uint8_t getProgressPercent() const;
+
+    // Real-time PCM audio telemetry for VU meter, Spectrum, Oscilloscope
+    struct AudioTelemetry {
+        uint8_t vuLeft;        // 0..100
+        uint8_t vuRight;       // 0..100
+        uint8_t spectrum[16];  // 16 frequency bands, 0..100
+        int8_t  scope[128];    // 128 waveform samples, -64..+63
+    };
+    void getTelemetry(AudioTelemetry &out) const;
 };
 
 extern AudioPlayer Player;

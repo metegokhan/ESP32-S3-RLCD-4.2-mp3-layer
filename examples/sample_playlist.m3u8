@@ -1,0 +1,13 @@
+#EXTM3U
+# Sample M3U8 Playlist for Waveshare ESP32-S3-RLCD-4.2 MP3 Player
+# Save this file as UTF-8 (.m3u or .m3u8) in /, /playlists, /mp3, /music, or /audio on your SD card.
+# Tip: #EXTINF lines are optional; if included, the player displays exact titles and durations instantly.
+
+#EXTINF:222,Artist - Track One
+/mp3/Track One.mp3
+
+#EXTINF:185,Türkçe Örnek Şarkı
+/mp3/Türkçe Örnek Şarkı.mp3
+
+# Simple path without #EXTINF also works:
+/music/Audiobook Chapter 01.mp3

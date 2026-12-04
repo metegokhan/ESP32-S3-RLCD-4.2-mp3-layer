@@ -1,5 +1,6 @@
 #include "game_anim.h"
 #include "display_st7305.h"
+#include "audio_player.h"
 #include <math.h>
 #include <stdlib.h>
 
@@ -606,6 +607,15 @@ GameSimulation::GameSimulation() {
     pacDotsLeft = 0;
     customBoxY = 102;
     customBoxH = 192;
+
+    vuNeedleL = vuVelL = vuPeakL = 0.0f;
+    vuNeedleR = vuVelR = vuPeakR = 0.0f;
+    for (int i = 0; i < 16; i++) {
+        specVal[i] = 0.0f;
+        specPeak[i] = 0.0f;
+        specPeakVel[i] = 0.0f;
+    }
+    memset(scopeLast, 0, sizeof(scopeLast));
 }
 
 void GameSimulation::setViewport(int16_t y, int16_t h) {
@@ -630,6 +640,8 @@ void GameSimulation::getGameBox(int16_t &boxX, int16_t &boxY, int16_t &boxW, int
 void GameSimulation::begin() {
     tickCount = 0;
     lastTrackIdx = -1;
+    lastGameSetting = 255;
+    cycleCursor = 0;
     currentGame = GAME_DINO;
     resetCurrentGame();
 }
@@ -637,29 +649,59 @@ void GameSimulation::begin() {
 void GameSimulation::syncTrack(int16_t trackIndex, uint8_t gameSetting) {
     if (trackIndex < 0) trackIndex = 0;
 
-    GameMode targetMode = currentGame;
-    if (gameSetting == 2) {
-        targetMode = GAME_DINO;
-    } else if (gameSetting == 3) {
-        targetMode = GAME_GALAGA;
-    } else if (gameSetting == 4) {
-        targetMode = GAME_PACMAN;
-    } else {
-        targetMode = static_cast<GameMode>(trackIndex % GAME_MODE_COUNT);
+    bool trackChanged = (trackIndex != lastTrackIdx);
+    bool settingChanged = (gameSetting != lastGameSetting);
+    if (!trackChanged && !settingChanged) return;
+
+    if (settingChanged) {
+        cycleCursor = 0;
+    } else if (trackChanged && lastTrackIdx >= 0) {
+        // Always step cleanly by +1 on every track change (never repeats!)
+        cycleCursor++;
     }
 
-    if (trackIndex != lastTrackIdx || targetMode != currentGame) {
-        lastTrackIdx = trackIndex;
-        bool modeChanged = (targetMode != currentGame);
-        currentGame = targetMode;
-        if (modeChanged || gameSetting == 1) {
-            resetCurrentGame();
-        }
+    lastTrackIdx = trackIndex;
+    lastGameSetting = gameSetting;
+
+    GameMode targetMode = currentGame;
+    if (gameSetting == GAME_SET_AUTO) {
+        targetMode = static_cast<GameMode>(cycleCursor % GAME_MODE_COUNT);
+    } else if (gameSetting == GAME_SET_GAMES_CYCLE) {
+        targetMode = static_cast<GameMode>(cycleCursor % 3);
+    } else if (gameSetting == GAME_SET_AUDIO_CYCLE) {
+        targetMode = static_cast<GameMode>(GAME_VU_METER + (cycleCursor % 3));
+    } else if (gameSetting == GAME_SET_SCENES_CYCLE) {
+        targetMode = static_cast<GameMode>(GAME_SCENE_FIRST + (cycleCursor % SCENE_COUNT));
+    } else if (gameSetting >= GAME_SET_DINO && gameSetting < GAME_SET_COUNT) {
+        targetMode = static_cast<GameMode>(gameSetting - GAME_SET_DINO);
+    } else {
+        targetMode = static_cast<GameMode>(cycleCursor % GAME_MODE_COUNT);
     }
+
+    bool modeChanged = (targetMode != currentGame);
+    currentGame = targetMode;
+    if (modeChanged || settingChanged) {
+        resetCurrentGame();
+    }
+}
+
+void GameSimulation::resetAudioVisuals() {
+    vuNeedleL = vuVelL = vuPeakL = 0.0f;
+    vuNeedleR = vuVelR = vuPeakR = 0.0f;
+    for (int i = 0; i < 16; i++) {
+        specVal[i] = 0.0f;
+        specPeak[i] = 0.0f;
+        specPeakVel[i] = 0.0f;
+    }
+    memset(scopeLast, 0, sizeof(scopeLast));
 }
 
 void GameSimulation::resetCurrentGame() {
     score = 0;
+    if (currentGame >= GAME_SCENE_FIRST) {
+        scenes1BitReset(static_cast<PixelSceneId>(currentGame - GAME_SCENE_FIRST));
+        return;
+    }
     switch (currentGame) {
         case GAME_DINO:
             resetDino();
@@ -669,6 +711,11 @@ void GameSimulation::resetCurrentGame() {
             break;
         case GAME_PACMAN:
             resetPacman(false);
+            break;
+        case GAME_VU_METER:
+        case GAME_SPECTRUM:
+        case GAME_OSCILLOSCOPE:
+            resetAudioVisuals();
             break;
         default:
             resetDino();
@@ -1527,12 +1574,326 @@ void GameSimulation::renderPacman(int16_t boxX, int16_t boxY, int16_t boxW, int1
 }
 
 // ============================================================================
+// AUDIO VISUALIZERS: VINTAGE STEREO VU METER, 16-BAND SPECTRUM, OSCILLOSCOPE
+// ============================================================================
+
+void GameSimulation::updateAudioVisuals(bool isPlaying) {
+    AudioPlayer::AudioTelemetry tel;
+    if (isPlaying) {
+        Player.getTelemetry(tel);
+    } else {
+        memset(&tel, 0, sizeof(tel));
+    }
+
+    // 1. Ballistic spring-damped VU needles (fast attack, authentic analog decay)
+    auto stepNeedle = [](float target, float &pos, float &vel, float &peak) {
+        float stiffness = (target > pos) ? 0.34f : 0.14f;
+        float damping   = 0.62f;
+        vel = (vel + (target - pos) * stiffness) * damping;
+        pos += vel;
+        if (pos < 0.0f) { pos = 0.0f; vel = 0.0f; }
+        if (pos > 100.0f) { pos = 100.0f; vel *= -0.25f; }
+        if (pos > peak) peak = pos;
+        else {
+            peak -= 0.75f;
+            if (peak < pos) peak = pos;
+        }
+    };
+
+    stepNeedle((float)tel.vuLeft,  vuNeedleL, vuVelL, vuPeakL);
+    stepNeedle((float)tel.vuRight, vuNeedleR, vuVelR, vuPeakR);
+
+    // 2. 16-band spectrum smoothing + gravity-falling peak caps
+    for (int i = 0; i < 16; i++) {
+        float target = (float)tel.spectrum[i];
+        if (target > specVal[i]) {
+            specVal[i] = specVal[i] * 0.35f + target * 0.65f;
+        } else {
+            specVal[i] = specVal[i] * 0.72f + target * 0.28f;
+        }
+        if (specVal[i] > specPeak[i]) {
+            specPeak[i] = specVal[i];
+            specPeakVel[i] = 0.0f;
+        } else {
+            specPeakVel[i] += 0.35f;
+            specPeak[i] -= specPeakVel[i];
+            if (specPeak[i] < specVal[i]) {
+                specPeak[i] = specVal[i];
+                specPeakVel[i] = 0.0f;
+            }
+        }
+    }
+
+    // 3. Oscilloscope waveform copy
+    memcpy(scopeLast, tel.scope, sizeof(scopeLast));
+}
+
+// Helper: Draw one vintage analog VU meter inside (mx, my, mw, mh)
+static void drawSingleAnalogVU(int16_t mx, int16_t my, int16_t mw, int16_t mh,
+                               const char* chLabel, float level, float peak) {
+    // Recessed double-bezel vintage housing
+    Screen.drawRect(mx, my, mw, mh, COLOR_FG);
+    Screen.drawRect(mx + 2, my + 2, mw - 4, mh - 4, COLOR_FG);
+
+    // Subtle corner screws (tactile instrument look)
+    Screen.fillRect(mx + 5, my + 5, 2, 2, COLOR_FG);
+    Screen.fillRect(mx + mw - 7, my + 5, 2, 2, COLOR_FG);
+    Screen.fillRect(mx + 5, my + mh - 7, 2, 2, COLOR_FG);
+    Screen.fillRect(mx + mw - 7, my + mh - 7, 2, 2, COLOR_FG);
+
+    // Channel badge in top-left corner
+    Screen.fillRect(mx + 10, my + 6, 13, 12, COLOR_FG);
+    Screen.drawString(mx + 14, my + 7, chLabel, COLOR_BG, 1);
+
+    // Pivot center near bottom-center of meter
+    const int16_t cx = mx + mw / 2;
+    const int16_t cy = my + mh - 10;
+    int16_t rOuter = (mh - 36);
+    int16_t maxRByW = (int16_t)((mw * 0.56f));
+    if (rOuter > maxRByW) rOuter = maxRByW;
+    if (rOuter < 48) rOuter = 48;
+
+    const float deg2rad = 3.14159265f / 180.0f;
+    // Scale sweeps from -48 deg (-20 dB) to +48 deg (+3 dB); 0 dB is at +18 deg (~70%)
+    const float minAng = -48.0f;
+    const float maxAng =  48.0f;
+    const float zeroAng = 18.0f;
+
+    // 1. Draw main curved scale arc (-48..+18 deg: crisp 2px; +18..+48 deg: thick hatched overload zone!)
+    int16_t prevX = 0, prevY = 0;
+    for (int step = 0; step <= 48; step++) {
+        float aDeg = minAng + (maxAng - minAng) * (step / 48.0f);
+        float aRad = aDeg * deg2rad;
+        int16_t ax = cx + (int16_t)(sinf(aRad) * rOuter);
+        int16_t ay = cy - (int16_t)(cosf(aRad) * rOuter);
+        if (step > 0) {
+            Screen.drawLine(prevX, prevY, ax, ay, COLOR_FG);
+            Screen.drawLine(prevX, prevY + 1, ax, ay + 1, COLOR_FG);
+            // Thickened "red zone" (+0 to +3 dB) with bold double band
+            if (aDeg >= zeroAng) {
+                int16_t ax2 = cx + (int16_t)(sinf(aRad) * (rOuter - 4));
+                int16_t ay2 = cy - (int16_t)(cosf(aRad) * (rOuter - 4));
+                Screen.drawLine(ax, ay, ax2, ay2, COLOR_FG);
+            }
+        }
+        prevX = ax;
+        prevY = ay;
+    }
+
+    // 2. Scale graduation ticks & dB markings (-20, 10, 5, 3, 0, +3)
+    struct VuMark { float frac; const char* txt; bool major; };
+    static const VuMark marks[] = {
+        {0.00f, "-20", true},
+        {0.16f, "10",  true},
+        {0.30f, "7",   false},
+        {0.42f, "5",   true},
+        {0.55f, "3",   true},
+        {0.64f, "1",   false},
+        {0.71f, "0",   true},
+        {0.84f, "+1",  false},
+        {1.00f, "+3",  true}
+    };
+
+    for (size_t i = 0; i < sizeof(marks) / sizeof(marks[0]); i++) {
+        float aDeg = minAng + (maxAng - minAng) * marks[i].frac;
+        float aRad = aDeg * deg2rad;
+        int16_t tickLen = marks[i].major ? 8 : 5;
+        int16_t x0 = cx + (int16_t)(sinf(aRad) * rOuter);
+        int16_t y0 = cy - (int16_t)(cosf(aRad) * rOuter);
+        int16_t x1 = cx + (int16_t)(sinf(aRad) * (rOuter + tickLen));
+        int16_t y1 = cy - (int16_t)(cosf(aRad) * (rOuter + tickLen));
+        Screen.drawLine(x0, y0, x1, y1, COLOR_FG);
+
+        if (marks[i].major) {
+            int16_t tx = cx + (int16_t)(sinf(aRad) * (rOuter + 16)) - (int16_t)(strlen(marks[i].txt) * 3);
+            int16_t ty = cy - (int16_t)(cosf(aRad) * (rOuter + 16)) - 5;
+            if (tx > mx + 3 && tx < mx + mw - 18 && ty > my + 4) {
+                Screen.drawString(tx, ty, marks[i].txt, COLOR_FG, 1);
+            }
+        }
+    }
+
+    // Lower % scale dots (20%, 40%, 60%, 80%, 100%)
+    for (int p = 1; p <= 5; p++) {
+        float frac = (p / 5.0f) * 0.71f;
+        float aRad = (minAng + (maxAng - minAng) * frac) * deg2rad;
+        int16_t dx = cx + (int16_t)(sinf(aRad) * (rOuter - 8));
+        int16_t dy = cy - (int16_t)(cosf(aRad) * (rOuter - 8));
+        Screen.fillRect(dx - 1, dy - 1, 2, 2, COLOR_FG);
+    }
+
+    // Bold classic "VU" label centered above pivot
+    Screen.drawString(cx - 8, cy - (rOuter / 2) + 2, "VU", COLOR_FG, 2);
+
+    // 3. Peak-hold indicator dot along outer arc
+    if (peak > 4.0f) {
+        float pRad = (minAng + (maxAng - minAng) * (peak / 100.0f)) * deg2rad;
+        int16_t px = cx + (int16_t)(sinf(pRad) * (rOuter - 3));
+        int16_t py = cy - (int16_t)(cosf(pRad) * (rOuter - 3));
+        Screen.fillRect(px - 1, py - 1, 3, 3, COLOR_FG);
+    }
+
+    // 4. Crisp 2px Ballistic Needle Pointer
+    float nRad = (minAng + (maxAng - minAng) * (level / 100.0f)) * deg2rad;
+    int16_t nx = cx + (int16_t)(sinf(nRad) * (rOuter + 3));
+    int16_t ny = cy - (int16_t)(cosf(nRad) * (rOuter + 3));
+    int16_t sx = cx + (int16_t)(sinf(nRad) * 8);
+    int16_t sy = cy - (int16_t)(cosf(nRad) * 8);
+    Screen.drawLine(sx, sy, nx, ny, COLOR_FG);
+    Screen.drawLine(sx + 1, sy, nx + 1, ny, COLOR_FG);
+
+    // 5. Pivot dome housing at bottom center
+    Screen.fillRect(cx - 10, cy - 6, 20, 7, COLOR_FG);
+    Screen.fillRect(cx - 7,  cy - 8, 14, 2, COLOR_FG);
+    Screen.fillRect(cx - 2,  cy - 4, 4,  3, COLOR_BG);
+}
+
+void GameSimulation::renderVuMeter(int16_t boxX, int16_t boxY, int16_t boxW, int16_t boxH) {
+    const int16_t pad = 4;
+    const int16_t topY = boxY + 20;
+    const int16_t meterH = boxH - 24;
+    const int16_t meterW = (boxW - pad * 3) / 2;
+
+    drawSingleAnalogVU(boxX + pad, topY, meterW, meterH, "L", vuNeedleL, vuPeakL);
+    drawSingleAnalogVU(boxX + pad * 2 + meterW, topY, meterW, meterH, "R", vuNeedleR, vuPeakR);
+}
+
+void GameSimulation::renderSpectrum(int16_t boxX, int16_t boxY, int16_t boxW, int16_t boxH) {
+    const int16_t clipX0 = boxX + 6;
+    const int16_t clipY0 = boxY + 22;
+    const int16_t clipX1 = boxX + boxW - 6;
+    const int16_t baseY  = boxY + boxH - 16;
+    const int16_t maxH   = baseY - clipY0;
+    if (maxH < 20) return;
+
+    // Subtle dotted dB reference gridlines
+    for (int g = 1; g <= 3; g++) {
+        int16_t gy = baseY - (maxH * g) / 4;
+        for (int16_t gx = clipX0; gx < clipX1; gx += 6) {
+            Screen.drawPixel(gx, gy, COLOR_FG);
+        }
+    }
+
+    // Baseline
+    Screen.drawLine(clipX0, baseY + 1, clipX1, baseY + 1, COLOR_FG);
+
+    // 16 Segmented Retro LED Bars + Gravity Peak-Hold Caps
+    const int16_t availW = clipX1 - clipX0;
+    const int16_t slotW = availW / 16;
+    const int16_t barW = (slotW > 5) ? (slotW - 4) : (slotW - 1);
+    const int16_t startX = clipX0 + (availW - slotW * 16) / 2 + 2;
+
+    for (int i = 0; i < 16; i++) {
+        int16_t bx = startX + i * slotW;
+        int16_t h = (int16_t)((specVal[i] * maxH) / 100.0f);
+        if (h > maxH) h = maxH;
+
+        // Draw crisp 4px segmented blocks (3px solid + 1px white gap)
+        for (int16_t seg = 0; seg < h; seg += 4) {
+            int16_t sh = (h - seg >= 3) ? 3 : (h - seg);
+            int16_t sy = baseY - seg - sh;
+            Screen.fillRect(bx, sy, barW, sh, COLOR_FG);
+        }
+
+        // Floating Peak-Hold Cap (2px solid)
+        int16_t ph = (int16_t)((specPeak[i] * maxH) / 100.0f);
+        if (ph > maxH) ph = maxH;
+        if (ph > 2) {
+            int16_t py = baseY - ph - 2;
+            if (py < clipY0) py = clipY0;
+            Screen.fillRect(bx, py, barW, 2, COLOR_FG);
+        }
+    }
+
+    // Frequency scale labels
+    static const char* const freqLbl[5] = { "63Hz", "250", "1kHz", "4kHz", "14k" };
+    static const uint8_t freqIdx[5] = { 0, 3, 6, 10, 15 };
+    for (int k = 0; k < 5; k++) {
+        int16_t lx = startX + freqIdx[k] * slotW - 2;
+        if (lx + 24 > clipX1) lx = clipX1 - 24;
+        Screen.drawString(lx, baseY + 3, freqLbl[k], COLOR_FG, 1);
+    }
+}
+
+void GameSimulation::renderOscilloscope(int16_t boxX, int16_t boxY, int16_t boxW, int16_t boxH) {
+    const int16_t x0 = boxX + 6;
+    const int16_t y0 = boxY + 20;
+    const int16_t x1 = boxX + boxW - 6;
+    const int16_t y1 = boxY + boxH - 6;
+    const int16_t w  = x1 - x0;
+    const int16_t h  = y1 - y0;
+    const int16_t midY = y0 + h / 2;
+    const int16_t midX = x0 + w / 2;
+
+    // Outer scope graticule frame
+    Screen.drawRect(x0, y0, w, h, COLOR_FG);
+
+    // Dotted grid divisions (8 vertical x 4 horizontal)
+    for (int c = 1; c < 8; c++) {
+        int16_t gx = x0 + (w * c) / 8;
+        for (int16_t gy = y0 + 2; gy < y1 - 2; gy += 6) {
+            Screen.drawPixel(gx, gy, COLOR_FG);
+        }
+    }
+    for (int r = 1; r < 4; r++) {
+        int16_t gy = y0 + (h * r) / 4;
+        for (int16_t gx = x0 + 2; gx < x1 - 2; gx += 6) {
+            Screen.drawPixel(gx, gy, COLOR_FG);
+        }
+    }
+
+    // Center crosshair graduation ticks
+    for (int16_t gx = x0 + 8; gx < x1 - 4; gx += 12) {
+        Screen.drawLine(gx, midY - 2, gx, midY + 2, COLOR_FG);
+    }
+    for (int16_t gy = y0 + 8; gy < y1 - 4; gy += 12) {
+        Screen.drawLine(midX - 2, gy, midX + 2, gy, COLOR_FG);
+    }
+
+    // Connected 2px-thick waveform trace
+    const float ampScale = (h * 0.44f) / 64.0f;
+    int16_t prevX = x0 + 2;
+    int16_t prevY = midY - (int16_t)(scopeLast[0] * ampScale);
+    if (prevY < y0 + 2) prevY = y0 + 2;
+    if (prevY > y1 - 3) prevY = y1 - 3;
+
+    for (int i = 1; i < 128; i++) {
+        int16_t px = x0 + 2 + ((w - 4) * i) / 127;
+        int16_t py = midY - (int16_t)(scopeLast[i] * ampScale);
+        if (py < y0 + 2) py = y0 + 2;
+        if (py > y1 - 3) py = y1 - 3;
+
+        Screen.drawLine(prevX, prevY, px, py, COLOR_FG);
+        Screen.drawLine(prevX, prevY + 1, px, py + 1, COLOR_FG);
+        prevX = px;
+        prevY = py;
+    }
+
+    // Instrument corner labels
+    Screen.drawString(x0 + 5, y0 + 3, "CH:L+R", COLOR_FG, 1);
+    Screen.drawString(x1 - 62, y0 + 3, "TRIG:AUTO", COLOR_FG, 1);
+}
+
+// ============================================================================
 // PUBLIC UPDATE & RENDER DISPATCHERS
 // ============================================================================
 
 void GameSimulation::update(bool isPlaying) {
-    if (!isPlaying) return;
     tickCount++;
+
+    // Audio visualizers decay smoothly to 0 even when paused
+    if (currentGame == GAME_VU_METER || currentGame == GAME_SPECTRUM || currentGame == GAME_OSCILLOSCOPE) {
+        updateAudioVisuals(isPlaying);
+        return;
+    }
+
+    // 1-bit pixel art scenes animate smoothly
+    if (currentGame >= GAME_SCENE_FIRST) {
+        scenes1BitUpdate(static_cast<PixelSceneId>(currentGame - GAME_SCENE_FIRST), isPlaying, tickCount);
+        return;
+    }
+
+    if (!isPlaying) return;
 
     switch (currentGame) {
         case GAME_DINO:
@@ -1553,44 +1914,74 @@ void GameSimulation::render(bool isPlaying) {
     int16_t boxX, boxY, boxW, boxH;
     getGameBox(boxX, boxY, boxW, boxH);
 
-    // Outer Game Frame
+    // Outer Frame
     Screen.drawRect(boxX, boxY, boxW, boxH, COLOR_FG);
     Screen.drawLine(boxX, boxY + 16, boxX + boxW - 1, boxY + 16, COLOR_FG);
 
-    // Game Title & Score Header
+    // Title & Right-Side Telemetry / Score Header
     const char* title = "CHROME DINO RUN";
-    if (currentGame == GAME_GALAGA) title = "GALAGA ARCADE";
+    if (currentGame >= GAME_SCENE_FIRST) {
+        title = scenes1BitTitle(static_cast<PixelSceneId>(currentGame - GAME_SCENE_FIRST));
+    } else if (currentGame == GAME_GALAGA) title = "GALAGA ARCADE";
     else if (currentGame == GAME_PACMAN) title = "PAC-MAN MAZE";
+    else if (currentGame == GAME_VU_METER) title = "ANALOG STEREO VU METER";
+    else if (currentGame == GAME_SPECTRUM) title = "16-BAND SPECTRUM ANALYZER";
+    else if (currentGame == GAME_OSCILLOSCOPE) title = "LIVE OSCILLOSCOPE";
 
     Screen.drawString(boxX + 6, boxY + 3, title, COLOR_FG, 1);
 
-    char scoreStr[36];
-    if (currentGame == GAME_PACMAN) {
-        snprintf(scoreStr, sizeof(scoreStr), "LVL:%02u  SCORE:%05lu",
+    char rightStr[36];
+    if (currentGame >= GAME_SCENE_FIRST) {
+        snprintf(rightStr, sizeof(rightStr), "%02u/%02u",
+                 (unsigned)(currentGame - GAME_SCENE_FIRST + 1), (unsigned)SCENE_COUNT);
+        Screen.drawString(boxX + boxW - 36, boxY + 3, rightStr, COLOR_FG, 1);
+    } else if (currentGame == GAME_VU_METER) {
+        snprintf(rightStr, sizeof(rightStr), "L:%02d%%  R:%02d%%", (int)vuNeedleL, (int)vuNeedleR);
+        Screen.drawString(boxX + boxW - 90, boxY + 3, rightStr, COLOR_FG, 1);
+    } else if (currentGame == GAME_SPECTRUM || currentGame == GAME_OSCILLOSCOPE) {
+        snprintf(rightStr, sizeof(rightStr), "PCM LIVE");
+        Screen.drawString(boxX + boxW - 56, boxY + 3, rightStr, COLOR_FG, 1);
+    } else if (currentGame == GAME_PACMAN) {
+        snprintf(rightStr, sizeof(rightStr), "LVL:%02u  SCORE:%05lu",
                  pacLevel, (unsigned long)score);
+        Screen.drawString(boxX + boxW - 142, boxY + 3, rightStr, COLOR_FG, 1);
     } else {
-        snprintf(scoreStr, sizeof(scoreStr), "HI:%05lu  SCORE:%05lu",
+        snprintf(rightStr, sizeof(rightStr), "HI:%05lu  SCORE:%05lu",
                  (unsigned long)highScore[currentGame], (unsigned long)score);
-    }
-    Screen.drawString(boxX + boxW - 142, boxY + 3, scoreStr, COLOR_FG, 1);
-
-    // Render Active Game
-    switch (currentGame) {
-        case GAME_DINO:
-            renderDino(boxX, boxY, boxW, boxH);
-            break;
-        case GAME_GALAGA:
-            renderGalaga(boxX, boxY, boxW, boxH);
-            break;
-        case GAME_PACMAN:
-            renderPacman(boxX, boxY, boxW, boxH);
-            break;
-        default:
-            break;
+        Screen.drawString(boxX + boxW - 142, boxY + 3, rightStr, COLOR_FG, 1);
     }
 
-    // If Paused, Overlay "[GAME PAUSED]" Banner
-    if (!isPlaying) {
+    // Render Active Mode
+    if (currentGame >= GAME_SCENE_FIRST) {
+        scenes1BitRender(static_cast<PixelSceneId>(currentGame - GAME_SCENE_FIRST),
+                         boxX, boxY, boxW, boxH, isPlaying, tickCount);
+    } else {
+        switch (currentGame) {
+            case GAME_DINO:
+                renderDino(boxX, boxY, boxW, boxH);
+                break;
+            case GAME_GALAGA:
+                renderGalaga(boxX, boxY, boxW, boxH);
+                break;
+            case GAME_PACMAN:
+                renderPacman(boxX, boxY, boxW, boxH);
+                break;
+            case GAME_VU_METER:
+                renderVuMeter(boxX, boxY, boxW, boxH);
+                break;
+            case GAME_SPECTRUM:
+                renderSpectrum(boxX, boxY, boxW, boxH);
+                break;
+            case GAME_OSCILLOSCOPE:
+                renderOscilloscope(boxX, boxY, boxW, boxH);
+                break;
+            default:
+                break;
+        }
+    }
+
+    // If Paused, Overlay "[PAUSED]" Banner on games
+    if (!isPlaying && currentGame < GAME_VU_METER) {
         int16_t pw = 140;
         int16_t ph = 26;
         int16_t px = boxX + (boxW - pw) / 2;

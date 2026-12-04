@@ -10,11 +10,27 @@ enum UiLanguage : uint8_t {
 
 enum GameSettingMode : uint8_t {
     GAME_SET_OFF = 0,
-    GAME_SET_AUTO = 1,
-    GAME_SET_DINO = 2,
-    GAME_SET_GALAGA = 3,
-    GAME_SET_PACMAN = 4,
-    GAME_SET_COUNT = 5
+    GAME_SET_AUTO = 1,          // Sequential cycle through ALL 16 modes
+    GAME_SET_GAMES_CYCLE = 2,   // Cycle: Dino, Galaga, Pac-Man
+    GAME_SET_AUDIO_CYCLE = 3,   // Cycle: VU Meter, Spectrum, Oscilloscope
+    GAME_SET_SCENES_CYCLE = 4,  // Cycle: All 10 1-bit pixel art scenes
+    GAME_SET_DINO = 5,
+    GAME_SET_GALAGA = 6,
+    GAME_SET_PACMAN = 7,
+    GAME_SET_VU = 8,
+    GAME_SET_SPECTRUM = 9,
+    GAME_SET_SCOPE = 10,
+    GAME_SET_STARRY = 11,
+    GAME_SET_CAMP = 12,
+    GAME_SET_FIREPLACE = 13,
+    GAME_SET_RAINY_CAT = 14,
+    GAME_SET_RAINDROPS = 15,
+    GAME_SET_SAILBOATS = 16,
+    GAME_SET_WINDY = 17,
+    GAME_SET_COFFEE = 18,
+    GAME_SET_CASSETTE = 19,
+    GAME_SET_VINYL = 20,
+    GAME_SET_COUNT = 21
 };
 
 enum PlaylistViewMode : uint8_t {
@@ -43,6 +59,8 @@ struct PlayerSettings {
     bool    autoFadeVolume;   // true: -3%/min in last 30 min
     uint8_t scanFolder;       // ScanFolderMode
     uint8_t startMenuTimeout; // 1, 3, 5 seconds
+    bool    autoResume;       // true: resume last playlist/track/position on boot
+    uint8_t fullscreenSec;    // 0(Off), 10, 20, 30, 60 seconds before fullscreen visualizer
 };
 
 class SettingsManager {
@@ -66,6 +84,8 @@ public:
     void cycleAutoFade();
     void cycleScanFolder();
     void cycleMenuTimeout();
+    void cycleAutoResume();
+    void cycleFullscreenSec();
 
     // Localized human-readable labels (EN / TR)
     const char* getLanguageLabel() const;

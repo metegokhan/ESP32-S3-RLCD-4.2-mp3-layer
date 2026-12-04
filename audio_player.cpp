@@ -214,10 +214,37 @@ void AudioPlayer::startAudioTaskIfNeeded() {
     }
 }
 
+// Calibrated perceptual dB curve for ES8311 Reg 0x32 (0x00=-95.5dB, 0xBF=0dB, 0.5dB/step)
+// Makes 50% sound like true half-loudness and 10%-100% steps evenly spaced to human ears
+static const uint8_t ES8311_VOL_LUT[11] = {
+    0x00, //   0%: mute (-95.5 dB)
+    0x70, //  10%: -39.5 dB
+    0x82, //  20%: -30.5 dB
+    0x90, //  30%: -23.5 dB
+    0x9B, //  40%: -18.0 dB
+    0xA4, //  50%: -13.5 dB
+    0xAC, //  60%:  -9.5 dB
+    0xB2, //  70%:  -6.5 dB
+    0xB7, //  80%:  -4.0 dB
+    0xBB, //  90%:  -2.0 dB
+    0xBF  // 100%:   0.0 dB
+};
+
 void AudioPlayer::setVolume(uint8_t vol) {
     if (vol > 100) vol = 100;
     volumePercent = vol;
-    uint8_t regVal = (uint8_t)((vol * 0xBF) / 100);
+    uint8_t regVal = 0x00;
+    if (vol == 0) {
+        regVal = 0x00;
+    } else if (vol >= 100) {
+        regVal = 0xBF;
+    } else {
+        uint8_t idx = vol / 10;
+        uint8_t rem = vol % 10;
+        uint8_t lo = ES8311_VOL_LUT[idx];
+        uint8_t hi = ES8311_VOL_LUT[idx + 1];
+        regVal = lo + ((uint16_t)(hi - lo) * rem) / 10;
+    }
     writeES8311Reg(0x32, regVal);
 }
 
@@ -830,6 +857,10 @@ void AudioPlayer::processAudioTask() {
                         }
                     }
 
+                    // Update real-time audio telemetry (VU L/R, 16-band spectrum, oscilloscope)
+                    extern void updateAudioTelemetryInternal(const int16_t* stereoPcm, int samples, uint32_t sampleRate);
+                    updateAudioTelemetryInternal(pcmBuf, samples, currentSampleRate);
+
                     size_t pcmBytes = (size_t)samples * 2 * sizeof(int16_t);
                     size_t bytesWritten = 0;
                     if (audioMutex) xSemaphoreGive(audioMutex);
@@ -935,3 +966,99 @@ const char* AudioPlayer::getPlaylistNameAt(int16_t idx) const {
     }
     return "";
 }
+
+// ============================================================================
+// REAL-TIME PCM AUDIO TELEMETRY (VU L/R, 16-BAND SPECTRUM, 128-SAMPLE SCOPE)
+// ============================================================================
+static AudioPlayer::AudioTelemetry g_telemetry = {0};
+static const float SPEC_FREQS[16] = {
+    63.0f, 100.0f, 160.0f, 250.0f, 400.0f, 630.0f, 1000.0f, 1600.0f,
+    2400.0f, 3400.0f, 4800.0f, 6400.0f, 8200.0f, 10000.0f, 12000.0f, 14500.0f
+};
+
+void updateAudioTelemetryInternal(const int16_t* stereoPcm, int samples, uint32_t sampleRate) {
+    if (!stereoPcm || samples < 128) return;
+    if (sampleRate < 8000) sampleRate = 44100;
+
+    // 1. Stereo RMS VU levels (sampled every 4th sample for ultra-low CPU)
+    uint64_t sumL = 0, sumR = 0;
+    int count = 0;
+    for (int i = 0; i < samples; i += 4) {
+        int32_t l = stereoPcm[i * 2];
+        int32_t r = stereoPcm[i * 2 + 1];
+        sumL += (uint64_t)(l * l);
+        sumR += (uint64_t)(r * r);
+        count++;
+    }
+    if (count > 0) {
+        float rmsL = sqrtf((float)sumL / (float)count);
+        float rmsR = sqrtf((float)sumR / (float)count);
+        // Log-like perceptual scaling (0..100) so music sits nicely in 40..95% range
+        int vuL = (int)(log1pf(rmsL / 450.0f) * 28.0f);
+        int vuR = (int)(log1pf(rmsR / 450.0f) * 28.0f);
+        if (vuL > 100) vuL = 100;
+        if (vuR > 100) vuR = 100;
+        g_telemetry.vuLeft  = (uint8_t)vuL;
+        g_telemetry.vuRight = (uint8_t)vuR;
+    }
+
+    // 2. Rising-edge zero-crossing triggered Oscilloscope (128 samples, decimated 2x)
+    int trig = 0;
+    int maxTrig = samples - 260;
+    if (maxTrig < 0) maxTrig = 0;
+    for (int i = 1; i < maxTrig; i++) {
+        int32_t prev = ((int32_t)stereoPcm[(i - 1) * 2] + stereoPcm[(i - 1) * 2 + 1]) >> 1;
+        int32_t curr = ((int32_t)stereoPcm[i * 2] + stereoPcm[i * 2 + 1]) >> 1;
+        if (prev < 0 && curr >= 0) {
+            trig = i;
+            break;
+        }
+    }
+    for (int i = 0; i < 128; i++) {
+        int idx = trig + i * 2;
+        if (idx >= samples) idx = samples - 1;
+        int32_t mono = ((int32_t)stereoPcm[idx * 2] + stereoPcm[idx * 2 + 1]) >> 1;
+        int32_t scaled = mono >> 9; // -64..+63
+        if (scaled < -64) scaled = -64;
+        if (scaled > 63) scaled = 63;
+        g_telemetry.scope[i] = (int8_t)scaled;
+    }
+
+    // 3. Lightweight 16-band Goertzel spectrum over 128 mono samples (~0.25ms on ESP32-S3 FPU)
+    float monoWin[128];
+    int step = samples / 128;
+    if (step < 1) step = 1;
+    float effRate = (float)sampleRate / (float)step;
+    for (int i = 0; i < 128; i++) {
+        int idx = i * step;
+        if (idx >= samples) idx = samples - 1;
+        monoWin[i] = ((float)stereoPcm[idx * 2] + (float)stereoPcm[idx * 2 + 1]) * (0.5f / 32768.0f);
+    }
+
+    for (int b = 0; b < 16; b++) {
+        float freq = SPEC_FREQS[b];
+        if (freq >= effRate * 0.48f) freq = effRate * 0.45f;
+        float coeff = 2.0f * cosf(2.0f * 3.14159265f * freq / effRate);
+        float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f;
+        for (int i = 0; i < 128; i++) {
+            s0 = monoWin[i] + coeff * s1 - s2;
+            s2 = s1;
+            s1 = s0;
+        }
+        float power = s1 * s1 + s2 * s2 - coeff * s1 * s2;
+        if (power < 0.0f) power = 0.0f;
+        float mag = sqrtf(power) * (1.0f + b * 0.14f); // Gentle treble tilt for balanced visuals
+        int val = (int)(log1pf(mag * 1.4f) * 32.0f);
+        if (val > 100) val = 100;
+        g_telemetry.spectrum[b] = (uint8_t)val;
+    }
+}
+
+void AudioPlayer::getTelemetry(AudioTelemetry &out) const {
+    if (state != STATE_PLAYING) {
+        memset(&out, 0, sizeof(out));
+        return;
+    }
+    out = g_telemetry;
+}
+

@@ -59,6 +59,10 @@ uint8_t fadeSecondCounter = 0;
 unsigned long lastResumeSaveMs = 0;
 const unsigned long RESUME_SAVE_INTERVAL_MS = 10000;
 
+// Fullscreen Visualizer inactivity timer
+unsigned long lastPlayerActivityMs = 0;
+bool isFullscreenActive = false;
+
 // Tiny bilingual helper
 static inline const char* tr(const char* en, const char* turkish) {
     return Settings.isTurkish() ? turkish : en;
@@ -89,11 +93,17 @@ void applySettingsToPlayer() {
 
 void enterPlayerResume() {
     applySettingsToPlayer();
-    Player.resumeLastSession(Settings.data.scanFolder);
+    if (Settings.data.autoResume) {
+        Player.resumeLastSession(Settings.data.scanFolder);
+    } else if (Player.loadFolderTracks(Settings.data.scanFolder)) {
+        Player.playTrack(0, 0);
+    }
     GameAnim.syncTrack(Player.getCurrentTrackIndex(), Settings.data.gameMode);
     currentScreen = UI_PLAYER;
     Buttons.resetState();
     lastResumeSaveMs = millis();
+    lastPlayerActivityMs = millis();
+    isFullscreenActive = false;
     titleScrollOffset = 0;
     listScrollOffset = 0;
 }
@@ -102,12 +112,14 @@ void enterPlayerFromFolder(uint8_t folderMode) {
     applySettingsToPlayer();
     if (Player.loadFolderTracks(folderMode)) {
         Player.playTrack(0, 0);
-        Player.saveResumeState();
+        if (Settings.data.autoResume) Player.saveResumeState();
     }
     GameAnim.syncTrack(Player.getCurrentTrackIndex(), Settings.data.gameMode);
     currentScreen = UI_PLAYER;
     Buttons.resetState();
     lastResumeSaveMs = millis();
+    lastPlayerActivityMs = millis();
+    isFullscreenActive = false;
     titleScrollOffset = 0;
     listScrollOffset = 0;
 }
@@ -116,17 +128,19 @@ void enterPlayerFromM3U(int16_t m3uIndex) {
     applySettingsToPlayer();
     if (Player.loadM3UPlaylist(m3uIndex)) {
         Player.playTrack(0, 0);
-        Player.saveResumeState();
+        if (Settings.data.autoResume) Player.saveResumeState();
     } else {
         if (Player.loadFolderTracks(SCAN_ALL)) {
             Player.playTrack(0, 0);
-            Player.saveResumeState();
+            if (Settings.data.autoResume) Player.saveResumeState();
         }
     }
     GameAnim.syncTrack(Player.getCurrentTrackIndex(), Settings.data.gameMode);
     currentScreen = UI_PLAYER;
     Buttons.resetState();
     lastResumeSaveMs = millis();
+    lastPlayerActivityMs = millis();
+    isFullscreenActive = false;
     titleScrollOffset = 0;
     listScrollOffset = 0;
 }
@@ -393,7 +407,7 @@ void drawStartMenu() {
 // SCREEN 2: SETTINGS MENU (SAVED TO SD CARD, SCROLLABLE 10 ITEMS)
 // ============================================================================
 
-static const int16_t SETTINGS_ITEM_COUNT = 10; // 9 settings + Save & Back
+static const int16_t SETTINGS_ITEM_COUNT = 12; // 11 settings + Save & Back
 
 void drawSettingsMenu() {
     Screen.clear(COLOR_BG);
@@ -404,11 +418,13 @@ void drawSettingsMenu() {
     const char* labelsEN[SETTINGS_ITEM_COUNT] = {
         "Language / Dil",
         "Repeat Mode",
-        "Game Visualizer",
+        "Game / Visualizer",
         "Playlist View",
         "Default Volume",
         "Auto-Off Timer",
         "Auto Volume Fade",
+        "Auto Resume",
+        "Fullscreen Delay",
         "MP3 Scan Folder",
         "Start Menu Timeout",
         "<< Save & Back"
@@ -416,11 +432,13 @@ void drawSettingsMenu() {
     const char* labelsTR[SETTINGS_ITEM_COUNT] = {
         "Dil / Language",
         "Tekrar (Repeat)",
-        "Oyun Simülasyonu",
+        "Oyun / Görsel",
         "Playlist Görünümü",
         "Varsayılan Ses",
         "Oto-Kapan Süresi",
         "Oto-Kapan Ses Kıs",
+        "Oto Devam (Konum)",
+        "Tam Ekran Süresi",
         "MP3 Tarama Klasörü",
         "Açılış Menü Süresi",
         "<< Kaydet ve Geri Dön"
@@ -429,7 +447,7 @@ void drawSettingsMenu() {
     char valBuf[32];
     const int16_t startY = 30;
     const int16_t rowH = 24;
-    const int16_t maxVisible = 10; // 10 * 24 = 240px -> fits 30..270 cleanly!
+    const int16_t maxVisible = 10; // Scrollable 10-row viewport
 
     int16_t firstIdx = 0;
     if (settingsCursor >= maxVisible) {
@@ -456,9 +474,17 @@ void drawSettingsMenu() {
                 snprintf(valBuf, sizeof(valBuf), "%s",
                          Settings.data.autoFadeVolume ? tr("On (-3%/min)", "Açık (-3%/dk)") : tr("Off", "Kapalı"));
                 break;
-            case 7: snprintf(valBuf, sizeof(valBuf), "%s", Settings.getScanFolderLabel()); break;
-            case 8: snprintf(valBuf, sizeof(valBuf), "%u %s", Settings.data.startMenuTimeout, tr("sec", "sn")); break;
-            case 9: valBuf[0] = '\0'; break;
+            case 7:
+                snprintf(valBuf, sizeof(valBuf), "%s",
+                         Settings.data.autoResume ? tr("On", "Açık") : tr("Off", "Kapalı"));
+                break;
+            case 8:
+                if (Settings.data.fullscreenSec == 0) snprintf(valBuf, sizeof(valBuf), "%s", tr("Off", "Kapalı"));
+                else snprintf(valBuf, sizeof(valBuf), "%u %s", Settings.data.fullscreenSec, tr("sec", "sn"));
+                break;
+            case 9:  snprintf(valBuf, sizeof(valBuf), "%s", Settings.getScanFolderLabel()); break;
+            case 10: snprintf(valBuf, sizeof(valBuf), "%u %s", Settings.data.startMenuTimeout, tr("sec", "sn")); break;
+            case 11: valBuf[0] = '\0'; break;
         }
 
         uint8_t fg = COLOR_FG;
@@ -539,6 +565,16 @@ void drawPlaylistMenu() {
 
 void drawPlayerUI() {
     Screen.clear(COLOR_BG);
+
+    // FULLSCREEN VISUALIZER MODE (400x300) after configured inactivity delay
+    if (isFullscreenActive &&
+        Settings.data.gameMode != GAME_SET_OFF &&
+        Settings.data.playlistView != PL_VIEW_REPLACE_GAME) {
+        GameAnim.setViewport(4, 292);
+        GameAnim.render(Player.isPlaying());
+        Screen.display();
+        return;
+    }
 
     // 1. HEADER BAR (Y: 0..24)
     Screen.fillRect(0, 0, 400, 24, COLOR_FG);
@@ -766,16 +802,18 @@ void handleSettingsButton(ButtonEvent event) {
 
         case BTN_PAUSE_CLICK: // Long Press -> Change value or Save & Back
             switch (settingsCursor) {
-                case 0: Settings.cycleLanguage(); break;
-                case 1: Settings.cycleRepeat(); break;
-                case 2: Settings.cycleGameMode(); break;
-                case 3: Settings.cyclePlaylistView(); break;
-                case 4: Settings.cycleDefaultVolume(); break;
-                case 5: Settings.cycleAutoOff(); break;
-                case 6: Settings.cycleAutoFade(); break;
-                case 7: Settings.cycleScanFolder(); break;
-                case 8: Settings.cycleMenuTimeout(); break;
-                case 9:
+                case 0:  Settings.cycleLanguage(); break;
+                case 1:  Settings.cycleRepeat(); break;
+                case 2:  Settings.cycleGameMode(); break;
+                case 3:  Settings.cyclePlaylistView(); break;
+                case 4:  Settings.cycleDefaultVolume(); break;
+                case 5:  Settings.cycleAutoOff(); break;
+                case 6:  Settings.cycleAutoFade(); break;
+                case 7:  Settings.cycleAutoResume(); break;
+                case 8:  Settings.cycleFullscreenSec(); break;
+                case 9:  Settings.cycleScanFolder(); break;
+                case 10: Settings.cycleMenuTimeout(); break;
+                case 11:
                     Settings.save();
                     startMenuLastActivity = millis();
                     currentScreen = UI_START_MENU;
@@ -823,11 +861,18 @@ void handlePlaylistMenuButton(ButtonEvent event) {
 }
 
 void handlePlayerButton(ButtonEvent event) {
+    if (event != BTN_NONE) {
+        lastPlayerActivityMs = millis();
+        if (isFullscreenActive) {
+            isFullscreenActive = false;
+        }
+    }
+
     switch (event) {
         case BTN_NEXT_CLICK:
             Serial.println("[BTN] Left Single -> Previous Track");
             Player.prevTrack();
-            Player.saveResumeState();
+            if (Settings.data.autoResume) Player.saveResumeState();
             lastResumeSaveMs = millis();
             break;
 
@@ -844,7 +889,7 @@ void handlePlayerButton(ButtonEvent event) {
         case BTN_PREV_CLICK:
             Serial.println("[BTN] Right Single -> Next Track");
             Player.nextTrack();
-            Player.saveResumeState();
+            if (Settings.data.autoResume) Player.saveResumeState();
             lastResumeSaveMs = millis();
             break;
 
@@ -861,7 +906,7 @@ void handlePlayerButton(ButtonEvent event) {
         case BTN_PAUSE_CLICK:
             Serial.println("[BTN] Long Press -> Play/Pause");
             Player.togglePlayPause();
-            Player.saveResumeState();
+            if (Settings.data.autoResume) Player.saveResumeState();
             lastResumeSaveMs = millis();
             break;
 
@@ -930,9 +975,22 @@ void loop() {
         case UI_PLAYER:
             handlePlayerButton(event);
             updateSleepTimer();
-            if (Player.isPlaying() && (millis() - lastResumeSaveMs >= RESUME_SAVE_INTERVAL_MS)) {
+            if (Settings.data.autoResume && Player.isPlaying() &&
+                (millis() - lastResumeSaveMs >= RESUME_SAVE_INTERVAL_MS)) {
                 lastResumeSaveMs = millis();
                 Player.saveResumeState();
+            }
+            // Auto-enter Fullscreen Visualizer after configured idle seconds
+            if (Settings.data.fullscreenSec > 0 &&
+                Settings.data.gameMode != GAME_SET_OFF &&
+                Settings.data.playlistView != PL_VIEW_REPLACE_GAME &&
+                Player.isPlaying()) {
+                if (!isFullscreenActive &&
+                    (millis() - lastPlayerActivityMs >= (uint32_t)Settings.data.fullscreenSec * 1000UL)) {
+                    isFullscreenActive = true;
+                }
+            } else {
+                isFullscreenActive = false;
             }
             break;
     }

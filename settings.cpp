@@ -9,6 +9,7 @@ static const char* SETTINGS_FILE_PATH = "/sdcard/settings.cfg";
 static const uint8_t VOL_STEPS[] = {10, 20, 30, 40, 50, 60, 70, 80, 90, 100};
 static const uint8_t AUTOOFF_STEPS[] = {0, 15, 30, 45, 60, 90};
 static const uint8_t TIMEOUT_STEPS[] = {1, 3, 5};
+static const uint8_t FULLSCR_STEPS[] = {0, 10, 20, 30, 60};
 
 SettingsManager::SettingsManager() {
     setDefaults();
@@ -24,6 +25,8 @@ void SettingsManager::setDefaults() {
     data.autoFadeVolume = true;
     data.scanFolder = SCAN_ALL;
     data.startMenuTimeout = 5;
+    data.autoResume = true;
+    data.fullscreenSec = 30;
 }
 
 bool SettingsManager::load() {
@@ -60,6 +63,10 @@ bool SettingsManager::load() {
             data.scanFolder = (uint8_t)val;
         } else if (strcmp(key, "timeout") == 0 && (val == 1 || val == 3 || val == 5)) {
             data.startMenuTimeout = (uint8_t)val;
+        } else if (strcmp(key, "resume") == 0) {
+            data.autoResume = (val != 0);
+        } else if (strcmp(key, "fullscr") == 0 && (val == 0 || val == 10 || val == 20 || val == 30 || val == 60)) {
+            data.fullscreenSec = (uint8_t)val;
         }
     }
 
@@ -84,6 +91,8 @@ bool SettingsManager::save() {
     fprintf(f, "autofade=%u\n", data.autoFadeVolume ? 1 : 0);
     fprintf(f, "folder=%u\n", data.scanFolder);
     fprintf(f, "timeout=%u\n", data.startMenuTimeout);
+    fprintf(f, "resume=%u\n", data.autoResume ? 1 : 0);
+    fprintf(f, "fullscr=%u\n", data.fullscreenSec);
 
     fclose(f);
     Serial.println("[SETTINGS] Saved settings to /sdcard/settings.cfg");
@@ -147,6 +156,21 @@ void SettingsManager::cycleMenuTimeout() {
     data.startMenuTimeout = 5;
 }
 
+void SettingsManager::cycleAutoResume() {
+    data.autoResume = !data.autoResume;
+}
+
+void SettingsManager::cycleFullscreenSec() {
+    const size_t n = sizeof(FULLSCR_STEPS) / sizeof(FULLSCR_STEPS[0]);
+    for (size_t i = 0; i < n; i++) {
+        if (FULLSCR_STEPS[i] == data.fullscreenSec) {
+            data.fullscreenSec = FULLSCR_STEPS[(i + 1) % n];
+            return;
+        }
+    }
+    data.fullscreenSec = 30;
+}
+
 const char* SettingsManager::getLanguageLabel() const {
     return isTurkish() ? "Türkçe" : "English";
 }
@@ -170,21 +194,53 @@ const char* SettingsManager::getRepeatLabel() const {
 const char* SettingsManager::getGameModeLabel() const {
     if (isTurkish()) {
         switch (data.gameMode) {
-            case GAME_SET_OFF:    return "Kapalı";
-            case GAME_SET_AUTO:   return "Açık (Sıra ile)";
-            case GAME_SET_DINO:   return "Dino Run";
-            case GAME_SET_GALAGA: return "Galaga";
-            case GAME_SET_PACMAN: return "Pac-Man";
-            default:              return "Sıra ile";
+            case GAME_SET_OFF:          return "Kapalı";
+            case GAME_SET_AUTO:         return "Tümü (Sıra ile)";
+            case GAME_SET_GAMES_CYCLE:  return "Oyunlar (Sıra ile)";
+            case GAME_SET_AUDIO_CYCLE:  return "Ses Görs. (Sıra ile)";
+            case GAME_SET_SCENES_CYCLE: return "Animasyon (Sıra ile)";
+            case GAME_SET_DINO:         return "Dino Run";
+            case GAME_SET_GALAGA:       return "Galaga";
+            case GAME_SET_PACMAN:       return "Pac-Man";
+            case GAME_SET_VU:           return "Stereo VU Metre";
+            case GAME_SET_SPECTRUM:     return "Spektrum Analizi";
+            case GAME_SET_SCOPE:        return "Osiloskop";
+            case GAME_SET_STARRY:       return "Yıldızlı Gece";
+            case GAME_SET_CAMP:         return "Ay Orman Kampı";
+            case GAME_SET_FIREPLACE:    return "Şömine";
+            case GAME_SET_RAINY_CAT:    return "Pencere & Kedi";
+            case GAME_SET_RAINDROPS:    return "Yağmur Damlaları";
+            case GAME_SET_SAILBOATS:    return "Dağ & Yelkenliler";
+            case GAME_SET_WINDY:        return "Rüzgarlı Orman";
+            case GAME_SET_COFFEE:       return "Kahve & Buhar";
+            case GAME_SET_CASSETTE:     return "Kaset Çalar";
+            case GAME_SET_VINYL:        return "Plak (Pikap)";
+            default:                    return "Tümü (Sıra ile)";
         }
     } else {
         switch (data.gameMode) {
-            case GAME_SET_OFF:    return "Off";
-            case GAME_SET_AUTO:   return "Auto (Cycle)";
-            case GAME_SET_DINO:   return "Dino Run";
-            case GAME_SET_GALAGA: return "Galaga";
-            case GAME_SET_PACMAN: return "Pac-Man";
-            default:              return "Auto";
+            case GAME_SET_OFF:          return "Off";
+            case GAME_SET_AUTO:         return "All (Cycle)";
+            case GAME_SET_GAMES_CYCLE:  return "Games (Cycle)";
+            case GAME_SET_AUDIO_CYCLE:  return "Audio (Cycle)";
+            case GAME_SET_SCENES_CYCLE: return "Scenes (Cycle)";
+            case GAME_SET_DINO:         return "Dino Run";
+            case GAME_SET_GALAGA:       return "Galaga";
+            case GAME_SET_PACMAN:       return "Pac-Man";
+            case GAME_SET_VU:           return "Stereo VU Meter";
+            case GAME_SET_SPECTRUM:     return "Spectrum Analyzer";
+            case GAME_SET_SCOPE:        return "Oscilloscope";
+            case GAME_SET_STARRY:       return "Starry Night";
+            case GAME_SET_CAMP:         return "Moonlight Camp";
+            case GAME_SET_FIREPLACE:    return "Fireplace";
+            case GAME_SET_RAINY_CAT:    return "Rainy Window Cat";
+            case GAME_SET_RAINDROPS:    return "Raindrops";
+            case GAME_SET_SAILBOATS:    return "Sea & Sailboats";
+            case GAME_SET_WINDY:        return "Windy Forest";
+            case GAME_SET_COFFEE:       return "Steaming Coffee";
+            case GAME_SET_CASSETTE:     return "Cassette Deck";
+            case GAME_SET_VINYL:        return "Vinyl Record";
+            default:                    return "All (Cycle)";
         }
     }
 }
